@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.19.1"
+#define FIRMWARE_VERSION "1.20.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -91,6 +91,27 @@ uint16_t usbVid = 0, usbPid = 0;  // of the connected printer, used to pick the 
 uint32_t jobsPrinted = 0;
 String lastEvent = "Starting";
 String hostName;  // e.g. "btl-printer-3fa2": unique per board, so several bridges can share one network
+String factoryName;  // the board's own name from its chip ID. hostName differs only after it took over a replaced board's name
+
+// A board name it may use: "btl-printer-" plus lowercase letters, digits or dashes (it becomes NAME.local).
+bool validHost(const String &h) {
+  String pre = String(BRIDGE_NAME) + "-";
+  if (!h.startsWith(pre) || h.length() <= pre.length() || h.length() > 31 || h.endsWith("-")) return false;
+  for (size_t i = 0; i < h.length(); i++) { char c = h[i]; if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false; }
+  return true;
+}
+// Saves the name to use from the next restart; "" (or the board's own name) means its own name.
+void setHostPref(const String &h) {
+  Preferences p; p.begin("bridge", false);
+  if (h.length() && h != factoryName) p.putString("host", h); else p.remove("host");
+  p.end();
+}
+String urlEnc(const String &s) {
+  String o; char b[4];
+  for (size_t i = 0; i < s.length(); i++) { char c = s[i];
+    if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.' || c == '~') o += c; else { snprintf(b, sizeof b, "%%%02X", (uint8_t)c); o += b; } }
+  return o;
+}
 
 
 // ---------------------------------------------------------------- troubleshooting log
@@ -1095,6 +1116,9 @@ const char COPY_TOOL[] PROGMEM = R"HTML(<div class=card><b>Copy or back up flier
 <button id=cf type=button style="margin:0;background:#666">Search again</button></div>
 <input id=ca placeholder="or type its address, e.g. 192.168.1.50" style="margin-top:8px" aria-label="Other board's address">
 <button id=cs type=button>Send fliers</button> <small id=cm></small>
+<label style="margin-top:16px">Replacing this board?</label>
+<small>Moves everything to the board picked above: all fliers, the settings (printer language, order queue, buttons) and this board's name. Your computers' printers, bookmarks and shortcuts then reach the new board with nothing to set up again. This board stops taking orders and gets a new name.</small><br>
+<button id=hv type=button style="background:#666">Move everything to that board</button> <small id=hm></small>
 <label style="margin-top:16px">Backup file</label>
 <small>Save the ticked fliers to one file on this computer, or load a saved file onto this board.</small><br>
 <button id=bd type=button style="background:#666">Download backup</button> <button id=br type=button style="background:#666">Restore backup</button>
@@ -1118,7 +1142,16 @@ fetch('/boards',{cache:'no-store'}).then(function(r){return r.json()}).then(func
 b.forEach(function(x){var o=document.createElement('option');o.value=x.ip;o.textContent=x.name+' ('+x.ip+')';s.appendChild(o);
 fetch('http://'+x.ip+'/fliers.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){o.textContent=x.name+' ('+x.ip+') \u00b7 '+(j.printer||'no printer plugged in')}).catch(function(){})})}).catch(function(){s.innerHTML='<option value="">Search failed</option>'})}
 $('cf').onclick=find;find();
-$('cs').onclick=function(){var m=$('cm'),t=($('ca').value.trim()||$('cb').value).replace(/^https?:\/\//,'').replace(/\/+$/,'');
+function target(){return($('ca').value.trim()||$('cb').value).replace(/^https?:\/\//,'').replace(/\/+$/,'')}
+$('hv').onclick=function(){var m=$('hm'),btn=this,t=target(),base='http://'+t,me,all;if(!t){m.textContent='Pick a board or type its address first.';return}
+list().then(function(j){me=j;all=j.fliers;return fetch(base+'/fliers.json',{cache:'no-store'}).then(function(r){return r.json()}).catch(function(){throw "Couldn't reach that board. Is it on, on the same Wi-Fi, and updated?"})})
+.then(function(o){if(o.board==me.board)throw 'That is this board. Pick the new one.';
+if(!confirm('Move everything to '+(o.board||t)+' ('+(o.printer||'no printer plugged in')+')?\n\nIt gets all '+all.length+' flier(s) (replacing its fliers in the same slots), this board\'s settings and buttons, and this board\'s name, '+me.board+', so your printers and bookmarks reach it.\n\nThis board stops taking orders and is renamed. Both boards restart.'))throw 'Cancelled.';
+btn.disabled=true;return each(all,function(f,i){m.textContent='Sending flier '+(i+1)+' of '+all.length+'...';return get(f.n).then(function(b){return put(base,f,b)})})})
+.then(function(){m.textContent='Handing over the settings and name...';return fetch('/handover?to='+encodeURIComponent(t),{method:'POST'}).then(function(r){return r.text().then(function(x){if(!r.ok)throw x;return x})})})
+.then(function(x){m.textContent='Done. The new board restarts as '+me.board+' in about 10 seconds, and your printers and bookmarks reach it. This board is now '+x.slice(3)+'.'})
+.catch(say(m,'Moving failed. Nothing was renamed.')).then(function(){btn.disabled=false})};
+$('cs').onclick=function(){var m=$('cm'),t=target();
 if(!t){m.textContent='Pick a board or type its address first.';return}
 if(t==location.host){m.textContent="That's this board.";return}
 var base='http://'+t,fl,btn=this;
@@ -1377,13 +1410,63 @@ void handleFlierPutDone() {
   web.send(200, "text/plain", "ok");
 }
 
+// ---- replacing a board: the old board hands its name, settings and buttons to the new one (fliers go
+// separately, through /flier-put). The new board then answers to the old name, so Windows printers,
+// bookmarks and shortcuts made for the old board keep working with nothing to set up again.
+// Called by the old board (/handover below). Saves everything and restarts as the old name.
+void handleTakeover() {
+  String nh = web.arg("host");
+  if (!validHost(nh)) { web.send(400, "text/plain", "That isn't a board name."); return; }
+  if (web.arg("lang") == "zpl" || web.arg("lang") == "tspl") cfgLang = web.arg("lang");
+  cfgQueueUrl = web.arg("qurl"); cfgQueueToken = web.arg("qtok");
+  saveSettings();
+  Preferences p; p.begin("btl", false);
+  for (int i = 1; i <= FLIER_COUNT; i++) {
+    int a = web.arg("a" + String(i)).toInt();
+    if (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+  }
+  p.end();
+  setHostPref(nh);
+  logEvent("Took over the name " + nh + " and its settings from the board it replaces. Restarting as " + nh);
+  web.send(200, "text/plain", "ok");
+  restartSoon = true; restartAt = millis() + 8000;   // after the old board has restarted under its new name
+}
+
+// On the old board's page: "Move everything to that board". Sends this board's name and settings to the
+// new board, then stops taking orders, renames itself and restarts.
+void handleHandover() {
+  String to = web.arg("to"); to.trim(); to.toLowerCase();
+  bool okTo = to.length() > 0 && to.length() < 64;
+  for (size_t i = 0; okTo && i < to.length(); i++) { char c = to[i]; okTo = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ':'; }
+  if (!okTo) { web.send(400, "text/plain", "Pick the new board first."); return; }
+  String body = "host=" + urlEnc(hostName) + "&lang=" + urlEnc(cfgLang) + "&qurl=" + urlEnc(cfgQueueUrl) + "&qtok=" + urlEnc(cfgQueueToken);
+  for (int i = 1; i <= FLIER_COUNT; i++) body += "&a" + String(i) + "=" + String(btnAct[i]);
+  WiFiClient c; HTTPClient http; http.setTimeout(8000);
+  int code = -1; String r;
+  if (http.begin(c, "http://" + to + "/takeover")) {
+    http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+    code = http.POST(body); if (code > 0) r = http.getString(); http.end();
+  }
+  if (code != 200 || r != "ok") {
+    web.send(502, "text/plain", code == 404 ? String("That board needs its firmware updated first (1.20 or newer). Nothing was renamed.")
+                                           : "That board didn't take it (" + (code < 0 ? String("no answer") : String(code)) + "). Nothing was renamed.");
+    return;
+  }
+  String given = hostName, mine = (hostName == factoryName) ? factoryName + "-old" : factoryName;
+  cfgQueueUrl = ""; cfgQueueToken = ""; saveSettings();   // the new board takes the orders from now on
+  setHostPref(mine);
+  logEvent("Handed the name " + given + " and settings to " + to + ". This board is now " + mine + " and no longer takes orders");
+  web.send(200, "text/plain", "ok:" + mine);
+  restartSoon = true; restartAt = millis() + 1500;
+}
+
 // Other BTL bridges on this network, found by their .local names.
 void handleBoards() {
   String j = "[";
   int k = setupMode ? 0 : MDNS.queryService("http", "tcp");
   for (int i = 0; i < k; i++) {
     String h = MDNS.hostname(i);
-    if (!h.startsWith(BRIDGE_NAME) || h.startsWith(hostName)) continue;
+    if (!h.startsWith(BRIDGE_NAME) || h == hostName || h.startsWith(hostName + ".")) continue;   // not "-old" boards
     j += String(j.length() > 1 ? "," : "") + "{\"name\":\"" + jsonEsc(h) + "\",\"ip\":\"" + MDNS.address(i).toString() + "\"}";
   }
   j += "]";
@@ -1546,6 +1629,11 @@ void handleRoot() {
        "<label>Printer language <small>(for shipping labels from the queue)</small></label><select name=lang style=\"width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\">"
        "<option value=zpl" + String(cfgLang == "zpl" ? " selected" : "") + ">ZPL (Zebra, RONGTA, most 4x6 printers)</option>"
        "<option value=tspl" + String(cfgLang == "tspl" ? " selected" : "") + ">TSPL (Rollo and many budget label printers)</option></select>"
+       "<label>This board's name</label><input name=host value=\"" + htmlEsc(hostName) + "\" autocomplete=off spellcheck=false>"
+       "<small>Replacing a board that broke? Type the old board's name here (for example <code>btl-printer-6b1c</code>; it's in your computer's printer settings, under Ports) "
+       "and turn the old board off. Your computers' printers and bookmarks then find this board instead, with nothing to set up again. "
+       "If the old board still works, use <b>Move everything to that board</b> on the old board's page instead: it copies the fliers and settings too. "
+       "This board's own name is " + factoryName + ".</small>"
        "<button>Save and restart</button></form></div>";
   h += FPSTR(PIN_TOOL);
   h += FPSTR(LOG_TOOL);
@@ -1559,8 +1647,10 @@ void handleSave() {
   while (cfgQueueUrl.endsWith("/")) cfgQueueUrl.remove(cfgQueueUrl.length() - 1);
   if (web.arg("qtok").length()) cfgQueueToken = web.arg("qtok");
   if (web.arg("lang") == "tspl" || web.arg("lang") == "zpl") cfgLang = web.arg("lang");
+  String nh = web.arg("host"); nh.trim(); nh.toLowerCase(); if (nh.endsWith(".local")) nh.remove(nh.length() - 6);
+  if (nh.length() && nh != hostName && validHost(nh)) { setHostPref(nh); logEvent("Board name changed to " + nh); hostName = nh; }
   saveSettings();
-  web.send(200, "text/html", String(FPSTR(PAGE_HEAD)) + "<div class=card>Saved. Restarting&hellip; Reconnect to your normal Wi-Fi and open <code>http://" BRIDGE_NAME ".local</code></div>");
+  web.send(200, "text/html", String(FPSTR(PAGE_HEAD)) + "<div class=card>Saved. Restarting&hellip; Reconnect to your normal Wi-Fi and open <a href=\"http://" + hostName + ".local/\">http://" + hostName + ".local</a></div>");
   delay(1500);
   ESP.restart();
 }
@@ -1786,6 +1876,8 @@ void setup() {
   pinMode(0, INPUT_PULLUP);
   for (uint8_t pin : flierPins) pinMode(pin, INPUT_PULLUP);
   { uint64_t mac = ESP.getEfuseMac(); char sfx[8]; snprintf(sfx, sizeof sfx, "-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40)); hostName = String(BRIDGE_NAME) + sfx; }
+  factoryName = hostName;
+  { Preferences p; p.begin("bridge", true); String h = p.getString("host", ""); p.end(); if (validHost(h)) hostName = h; }   // took over a replaced board's name
   xTaskCreatePinnedToCore(usbHostTask, "usbhost", 4096, nullptr, 5, nullptr, 0);
   xTaskCreatePinnedToCore(usbClientTask, "usbclient", 6144, nullptr, 5, nullptr, 0);
   startWifi();
@@ -1798,6 +1890,8 @@ void setup() {
   web.on("/flier-file", handleFlierFile);
   web.on("/flier-put", HTTP_POST, handleFlierPutDone, handleFlierPutUpload);
   web.on("/boards", handleBoards);
+  web.on("/takeover", HTTP_POST, handleTakeover);
+  web.on("/handover", HTTP_POST, handleHandover);
   web.on("/lastlabel.png", []() {
     if (!lastPng) { web.send(404, "text/plain", "No label picture received since the bridge started."); return; }
     web.send_P(200, "image/png", (const char *)lastPng, lastPngLen);

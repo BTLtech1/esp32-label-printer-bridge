@@ -113,6 +113,13 @@ Selling on a site that isn't connected to automatic labels? Download that site's
 
 Open the bridge's page. The **Firmware** box says whether a newer version exists; click **Update now** and wait about 30 seconds. Your settings and saved fliers are kept. (You can also install `btl-print-bridge-update.bin` by hand under **Update from a file**, or re-run the browser installer over USB.)
 
+## Replacing a board
+
+Your computers' printers, bookmarks and shortcuts point at a board by its name (for example `btl-printer-6b1c.local`). A new board has its own name, so it needs the old name to slot in without setting anything up again.
+
+- **The old board still works:** set the new board up on your Wi-Fi and update both to firmware 1.20 or newer. Open the **old** board's page, pick the new board under **Copy or back up fliers**, and click **Move everything to that board**. The new board gets all the fliers, the settings (printer language, order queue, buttons) and the old board's name, and restarts as that name. The old board stops taking orders and renames itself (`…-old`). Move the printer's USB cable to the new board.
+- **The old board is broken:** turn it off. On the new board's page, under **Settings**, type the old board's name into **This board's name** and click **Save and restart**. You'll find the old name in Windows under Printers & scanners → your printer → Printer properties → Ports. Then enter the order queue settings again and restore your fliers from a backup file if you have one.
+
 ## Saved fliers
 
 Store up to 7 print jobs on the bridge and print them with the board's **BOOT** button, no computer needed.
