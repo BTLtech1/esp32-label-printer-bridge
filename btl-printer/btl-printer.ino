@@ -1149,7 +1149,7 @@ list().then(function(j){me=j;all=j.fliers;return fetch(base+'/fliers.json',{cach
 if(!confirm('Move everything to '+(o.board||t)+' ('+(o.printer||'no printer plugged in')+')?\n\nIt gets all '+all.length+' flier(s) (replacing its fliers in the same slots), this board\'s settings and buttons, and this board\'s name, '+me.board+', so your printers and bookmarks reach it.\n\nThis board stops taking orders and is renamed. Both boards restart.'))throw 'Cancelled.';
 btn.disabled=true;return each(all,function(f,i){m.textContent='Sending flier '+(i+1)+' of '+all.length+'...';return get(f.n).then(function(b){return put(base,f,b)})})})
 .then(function(){m.textContent='Handing over the settings and name...';return fetch('/handover?to='+encodeURIComponent(t),{method:'POST'}).then(function(r){return r.text().then(function(x){if(!r.ok)throw x;return x})})})
-.then(function(x){m.textContent='Done. The new board restarts as '+me.board+' in about 10 seconds, and your printers and bookmarks reach it. This board is now '+x.slice(3)+'.'})
+.then(function(x){m.textContent='Done. The new board restarts as '+me.board+' in about 10 seconds. This board is now '+x.slice(3)+'. Last step, on each Windows PC that prints to it: restart the PC once (or restart the Print Spooler service), because Windows remembers the old board\'s address until then.'})
 .catch(say(m,'Moving failed. Nothing was renamed.')).then(function(){btn.disabled=false})};
 $('cs').onclick=function(){var m=$('cm'),t=target();
 if(!t){m.textContent='Pick a board or type its address first.';return}
