@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.20.0"
+#define FIRMWARE_VERSION "1.20.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1588,7 +1588,7 @@ if(document.querySelector('form.fl small[id^=fw]:not(:empty)'))watch()})()</scri
 void handleRoot() {
   String h = FPSTR(PAGE_HEAD);
   h += "<div class=card id=st>" + statusHtml() + "</div>"
-       "<script>setInterval(()=>fetch('/status').then(r=>r.text()).then(t=>document.getElementById('st').innerHTML=t).catch(()=>{}),3000)</script>";
+       "<script>setInterval(()=>fetch('/status',{signal:AbortSignal.timeout(4000)}).then(r=>r.text()).then(t=>document.getElementById('st').innerHTML=t).catch(()=>{document.getElementById('st').innerHTML='<b class=bad>Can\\'t reach this board.</b><br><small>Is it unplugged, restarting or off the Wi-Fi? This updates by itself when it\\'s back.</small>'}),3000)</script>";
   if (!setupMode) {
     // Each board's page gets its own name, so bookmarks for two boards are told apart
     h.replace("<title>BTL Print Bridge</title>", "<title>BTL Print Bridge (" + hostName + ")</title>");
