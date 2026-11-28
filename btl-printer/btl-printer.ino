@@ -1120,7 +1120,7 @@ const char COPY_TOOL[] PROGMEM = R"HTML(<div class=card><b>Copy or back up flier
 <small>Moves everything to the board picked above: all fliers, the settings (printer language, order queue, buttons) and this board's name. Your computers' printers, bookmarks and shortcuts then reach the new board with nothing to set up again. This board stops taking orders and gets a new name.</small><br>
 <button id=hv type=button style="background:#666">Move everything to that board</button> <small id=hm></small>
 <label style="margin-top:16px">Backup file</label>
-<small>Save the ticked fliers to one file on this computer, or load a saved file onto this board.</small><br>
+<small>Save the ticked fliers and this board's settings (printer language, order queue address, buttons, name) to one file on this computer, or load a saved file onto this board. The queue token and Wi-Fi password are never put in the file.</small><br>
 <button id=bd type=button style="background:#666">Download backup</button> <button id=br type=button style="background:#666">Restore backup</button>
 <input id=bf type=file accept=".btlfliers" hidden> <small id=bm></small></div>
 <script>(function(){
@@ -1164,10 +1164,11 @@ if(!confirm(msg))throw 'Cancelled.';
 btn.disabled=true;return each(fl,function(f,i){m.textContent='Sending '+(i+1)+' of '+fl.length+'...';return get(f.n).then(function(b){return put(base,f,b)})})})
 .then(function(){m.textContent='Done. Sent '+fl.length+' flier(s).'}).catch(say(m,"Sending failed. Check the other board is on and try again.")).then(function(){btn.disabled=false})};
 $('bd').onclick=function(){var m=$('bm'),meta,parts=[];
-list().then(function(j){meta=j;j.fliers=picked(j.fliers);if(!j.fliers.length)throw 'Tick at least one flier first.';m.textContent='Reading fliers...';
+list().then(function(j){meta=j;j.fliers=picked(j.fliers);return fetch('/settings.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(st){meta.settings=st}).catch(function(){})})
+.then(function(){if(!meta.fliers.length&&!meta.settings)throw 'Tick at least one flier first.';m.textContent='Reading fliers...';var j=meta;
 return each(j.fliers,function(f){return get(f.n).then(function(b){f.size=b.size;parts.push(b)})})})
 .then(function(){var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([MAGIC+'\n',JSON.stringify(meta)+'\n'].concat(parts)));
-a.download=(meta.board||'btl')+'-fliers.btlfliers';document.body.appendChild(a);a.click();a.remove();m.textContent='Saved '+meta.fliers.length+' flier(s) to your Downloads.'}).catch(say(m,'Backup failed.'))};
+a.download=(meta.board||'btl')+'-backup.btlfliers';document.body.appendChild(a);a.click();a.remove();m.textContent='Saved '+meta.fliers.length+' flier(s)'+(meta.settings?' and the settings':'')+' to your Downloads.'}).catch(say(m,'Backup failed.'))};
 $('br').onclick=function(){$('bf').value='';$('bf').click()};
 $('bf').onchange=function(){var file=this.files[0],m=$('bm');if(!file)return;
 file.arrayBuffer().then(function(buf){var u=new Uint8Array(buf),a=u.indexOf(10),b=u.indexOf(10,a+1),dec=new TextDecoder();
@@ -1175,8 +1176,15 @@ if(a<0||b<0||dec.decode(u.subarray(0,a))!==MAGIC)throw "That isn't a BTL flier b
 var meta=JSON.parse(dec.decode(u.subarray(a+1,b))),at=b+1,fl=meta.fliers;
 fl.forEach(function(f){f.blob=new Blob([u.subarray(at,at+f.size)]);at+=f.size});
 if(at!==u.length)throw 'That backup file is damaged.';
-if(!confirm('Load '+fl.length+' flier(s) onto this board? Fliers in the same slots are replaced.'))throw 'Cancelled.';
-return each(fl,function(f,i){m.textContent='Loading '+(i+1)+' of '+fl.length+'...';return put('',f,f.blob)}).then(function(){m.textContent='Done. Reloading...';setTimeout(function(){location.reload()},800)})})
+var st=meta.settings,restart=false;
+if(fl.length&&!confirm('Load '+fl.length+' flier(s) onto this board? Fliers in the same slots are replaced.'))fl=[];
+return each(fl,function(f,i){m.textContent='Loading '+(i+1)+' of '+fl.length+'...';return put('',f,f.blob)}).then(function(){
+if(!st||!confirm('Also load the settings from this backup (printer language, order queue address, button setup)?'+(st.token?'\n\nThe queue token is never saved in backups, so type it again under Settings afterwards.':'')))return;
+var q='lang='+encodeURIComponent(st.lang||'')+'&qurl='+encodeURIComponent(st.qurl||'');(st.buttons||[]).forEach(function(a,i){q+='&a'+(i+1)+'='+a});
+return list().then(function(cur){if(st.host&&st.host!=cur.board&&confirm('Also give this board the name '+st.host+'?\n\nOnly do this if that board is gone (for example, it broke): your computers\' printers and bookmarks will then find this board. It restarts.'))q+='&host='+encodeURIComponent(st.host);
+return fetch('/settings-put',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:q}).then(function(r){return r.text()}).then(function(t){if(t!='ok'&&t!='restart')throw t;restart=t=='restart'})})})
+.then(function(){m.textContent=restart?'Done. The board is restarting under its new name; this page reloads there in about 15 seconds.':'Done. Reloading...';
+setTimeout(function(){if(restart&&st&&st.host)location.href='http://'+st.host+'.local/';else location.reload()},restart?15000:800)})})
 .catch(say(m,"Couldn't load that file."))};
 })();</script>)HTML";
 
@@ -1458,6 +1466,39 @@ void handleHandover() {
   logEvent("Handed the name " + given + " and settings to " + to + ". This board is now " + mine + " and no longer takes orders");
   web.send(200, "text/plain", "ok:" + mine);
   restartSoon = true; restartAt = millis() + 1500;
+}
+
+// ---- settings in backup files. The queue token and Wi-Fi password are never sent out, so a backup
+// holds the printer language, the queue address, the button setup and the board's name.
+void handleSettingsJson() {
+  String j = "{\"host\":\"" + hostName + "\",\"lang\":\"" + jsonEsc(cfgLang) + "\",\"qurl\":\"" + jsonEsc(cfgQueueUrl) +
+             "\",\"token\":" + String(cfgQueueToken.length() ? "true" : "false") + ",\"buttons\":[";
+  for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + String(btnAct[i]);
+  j += "]}";
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(200, "application/json", j);
+}
+// Restoring a backup: applies whichever settings are sent. A new name takes effect after a restart.
+void handleSettingsPut() {
+  if (web.hasArg("lang") && (web.arg("lang") == "zpl" || web.arg("lang") == "tspl")) cfgLang = web.arg("lang");
+  if (web.hasArg("qurl")) { String q = web.arg("qurl"); q.trim(); if (q != cfgQueueUrl) { cfgQueueUrl = q; } }
+  saveSettings();
+  Preferences p; p.begin("btl", false);
+  for (int i = 1; i <= FLIER_COUNT; i++) {
+    if (!web.hasArg("a" + String(i))) continue;
+    int a = web.arg("a" + String(i)).toInt();
+    if (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+  }
+  p.end();
+  bool rename = false;
+  if (web.hasArg("host")) {
+    String nh = web.arg("host");
+    if (!validHost(nh)) { web.send(400, "text/plain", "That isn't a board name."); return; }
+    if (nh != hostName) { setHostPref(nh); rename = true; logEvent("Board name set to " + nh + " from a backup. Restarting"); }
+  }
+  logEvent("Settings loaded from a backup");
+  web.send(200, "text/plain", rename ? "restart" : "ok");
+  if (rename) { restartSoon = true; restartAt = millis() + 1500; }
 }
 
 // Other BTL bridges on this network, found by their .local names.
@@ -1891,6 +1932,8 @@ void setup() {
   web.on("/flier-put", HTTP_POST, handleFlierPutDone, handleFlierPutUpload);
   web.on("/boards", handleBoards);
   web.on("/takeover", HTTP_POST, handleTakeover);
+  web.on("/settings.json", handleSettingsJson);
+  web.on("/settings-put", HTTP_POST, handleSettingsPut);
   web.on("/handover", HTTP_POST, handleHandover);
   web.on("/lastlabel.png", []() {
     if (!lastPng) { web.send(404, "text/plain", "No label picture received since the bridge started."); return; }
