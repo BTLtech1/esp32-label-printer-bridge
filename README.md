@@ -152,6 +152,8 @@ Want real buttons? Wire any momentary push button (arcade buttons, big dome butt
 
 By default button 1 prints Flier 1 and so on. Under **Extra buttons** on the bridge's page you can set any button to print a different flier, **reprint the last label**, or **stop printing**. Reprint repeats the last label sent from a computer, the page or the order queue; while a button is set to it, the board keeps that one label in memory until it restarts.
 
+**Want more than 7 keys** (for example a 16-key pad)? [Post a request on GitHub](https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new) with how many keys you want, and I'll add it to the firmware.
+
 | Button | Pin |
 |---|---|
 | 1 | GPIO 4 |

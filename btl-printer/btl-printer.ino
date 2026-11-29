@@ -1660,7 +1660,8 @@ void handleRoot() {
     if (fsReady) { h += FPSTR(FILE_TOOL); h += FPSTR(COPY_TOOL); }
     h += "<div class=card><b>Extra buttons</b> <small>(optional)</small><br><small>Wire a push button between the pin shown and <b>GND</b>. No resistors needed. "
          "Click to print: click 3 times for 3 copies (up to " + String(MAX_CLICKS) + "). The light flashes white for each click it counts. "
-         "Hold 2 seconds = that flier's batch. Press any button to stop. (The board's BOOT button is different: its clicks pick the flier.)</small><form method=post action=/buttons>";
+         "Hold 2 seconds = that flier's batch. Press any button to stop. (The board's BOOT button is different: its clicks pick the flier.)<br>"
+         "Want more than 7 keys, like a 16-key pad? <a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new\" target=_blank rel=noopener>Post a request on GitHub</a> with how many keys you want, and I'll add it to the firmware.</small><form method=post action=/buttons>";
     for (int i = 1; i <= FLIER_COUNT; i++) {
       h += "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small style=\"min-width:150px\">Button " + String(i) + " (GPIO " + String(flierPins[i - 1]) + ")</small>"
            "<select name=a" + String(i) + " style=\"flex:1;min-width:180px;padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\" aria-label=\"What button " + String(i) + " does\">";
