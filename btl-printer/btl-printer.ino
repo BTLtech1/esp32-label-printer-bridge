@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.20.3"
+#define FIRMWARE_VERSION "1.20.4"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1090,7 +1090,7 @@ var go=/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name)?libs().then(function(){retur
 var i=1;function next(){if(i>doc.numPages||i>20)return;return doc.getPage(i).then(function(pg){var v1=pg.getViewport({scale:1}),vp=pg.getViewport({scale:1800/Math.max(v1.width,v1.height)}),c=document.createElement('canvas');
 c.width=Math.round(vp.width);c.height=Math.round(vp.height);return pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise.then(function(){SRC.push(c);i++;return next()})})}return next()})
 :new Promise(function(ok,no){var im=new Image();im.onload=function(){SRC.push(im);ok()};im.onerror=no;im.src=URL.createObjectURL(f)});
-go.then(function(){$('ux').hidden=false;slots();draw();$('um').textContent=SRC.length+' label'+(SRC.length>1?'s':'')+' from '+f.name}).catch(function(){$('um').textContent='Could not open that file'+(window.pdfjsLib||!/pdf/i.test(f.name)?'':' (the PDF reader needs internet on this computer)')+'.'})};
+go.then(function(){$('ux').hidden=false;slots();draw();$('um').textContent=SRC.length+' label'+(SRC.length>1?'s':'')+' from '+f.name+'. Check the preview, then press Save flier.';$('uv').scrollIntoView({behavior:'smooth',block:'center'});$('uv').focus({preventScroll:true})}).catch(function(){$('um').textContent='Could not open that file'+(window.pdfjsLib||!/pdf/i.test(f.name)?'':' (the PDF reader needs internet on this computer)')+'.'})};
 function job(){var z=size(),W=z.W,H=z.H,bpr=W/8,B=32,zpl=(META.lang||'zpl')!='tspl',out=[],mm=function(v){return(v*25.4).toFixed(1)};
 if(zpl)out.push('^XA^SZ2^JMA^MCY^PMN^PW'+W+'^MNW^LL'+H+'~JSN^JZY^LH0,0^LRN^XZ');
 [].forEach.call($('ug').children,function(c){var d=c.getContext('2d').getImageData(0,0,W,H).data,b=new Uint8Array(bpr*H);
@@ -1103,7 +1103,7 @@ return new Blob(out)}
 $('uv').onclick=function(){var n=+$('us').value,m=$('um'),btn=this,old=META.fliers.filter(function(f){return f.n==n})[0];if(!SRC.length)return;
 if(old&&!confirm('Replace Flier '+n+(old.name?' "'+old.name+'"':'')+' with this file?'))return;
 var d=new FormData();d.append('n',n);d.append('name',$('un').value);d.append('batch',old?old.batch:10);d.append('f',job(),'flier.bin');
-btn.disabled=true;m.textContent='Saving...';fetch('/flier-put',{method:'POST',body:d}).then(function(r){return r.text()}).then(function(t){if(t!=='ok')throw t;m.textContent='Saved as Flier '+n+'. Reloading...';setTimeout(function(){location.reload()},800)})
+btn.disabled=true;m.textContent='Saving...';fetch('/flier-put',{method:'POST',body:d}).then(function(r){return r.text()}).then(function(t){if(t!=='ok')throw t;m.textContent='Saved as Flier '+n+'. Reloading...';setTimeout(function(){location.hash='f'+n;location.reload()},800)})
 .catch(function(t){m.textContent=typeof t=='string'?t:'Could not reach the bridge.';btn.disabled=false})};
 })();</script>)HTML";
 
@@ -1409,7 +1409,14 @@ void handleFlierPutDone() {
   if (n < 1 || n > FLIER_COUNT) why = "That board has no such flier slot.";
   else if (jobLeft || captureSlot) why = "That board is busy printing or saving a flier. Try again in a moment.";
   else if (!putOk || !putBytes) why = "The flier didn't arrive in one piece (storage full?).";
-  if (!why) { FFat.remove(flierPath(n)); if (!FFat.rename("/put.tmp", flierPath(n))) why = "Couldn't store the flier."; }
+  if (!why) {
+    String path = flierPath(n);
+    bool had = FFat.exists(path);
+    FFat.remove("/old.tmp");
+    if (had && !FFat.rename(path, "/old.tmp")) why = "Couldn't replace the flier that's there (is it printing?).";
+    else if (!FFat.rename("/put.tmp", path)) { why = "Couldn't store the flier."; if (had) FFat.rename("/old.tmp", path); }
+    else FFat.remove("/old.tmp");
+  }
   putOk = false;
   if (why) { FFat.remove("/put.tmp"); logEvent(String("Flier copy refused: ") + why); web.send(400, "text/plain", why); return; }
   String nm = web.arg("name"); nm.trim(); nm = nm.substring(0, 30);
