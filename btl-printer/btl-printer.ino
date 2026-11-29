@@ -1053,8 +1053,8 @@ stamped(P[i]).then(function(b){var f=new FormData();f.append('f',b,'label.png');
 // "Make a flier from a file" card. The browser turns a PDF (every page) or a picture into labels in the
 // printer's language, set under Settings, and stores them in a flier slot through /flier-put.
 // The file never leaves this browser and this board. PDF.js comes from cdnjs only when a PDF is picked.
-const char FILE_TOOL[] PROGMEM = R"HTML(<div class=card><b>Make a flier from a file</b><br><small>Pick a PDF or a picture (PNG, JPG). Each PDF page becomes one label. It's turned into black and white and saved in the slot you pick, ready for the buttons.</small>
-<input type=file id=uf accept=".pdf,application/pdf,image/png,image/jpeg,image/webp" style="margin-top:10px">
+const char FILE_TOOL[] PROGMEM = R"HTML(<div class=card><b>Make a flier from a file</b><br><small>Pick a PDF or a picture (PNG, JPG, WebP, GIF, BMP). Each PDF page becomes one label. It's turned into black and white and saved in the slot you pick, ready for the buttons.</small>
+<input type=file id=uf accept=".pdf,application/pdf,image/*,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp" style="margin-top:10px">
 <div id=ux hidden><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">
 <span>Label</span><input id=uw type=number step=0.1 min=0.5 value=4 style=width:70px><span>&times;</span><input id=uh type=number step=0.1 min=0.5 value=6 style=width:70px><span>in</span>
 <select id=ud style="padding:9px;border-radius:8px" title="Printer resolution"><option value=203>203 dpi</option><option value=300>300 dpi</option></select></div>
