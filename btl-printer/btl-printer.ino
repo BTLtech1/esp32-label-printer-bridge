@@ -1193,7 +1193,7 @@ setTimeout(function(){if(restart&&st&&st.host)location.href='http://'+st.host+'.
 
 // "Button test" card: shows each button lighting up live while you press it, straight from the pins.
 const char PIN_TOOL[] PROGMEM = R"HTML(<div class=card><b>Button test</b><br><small>Press each button: its box should turn green while it's held down and go grey when you let go.
-A box that never turns green means that button's wire isn't reaching its pin (or its ground side isn't connected). A box that stays green means that pin is touching ground all the time.</small>
+A box that never turns green means that button's wire isn't reaching its pin (or its ground side isn't connected). A box that stays green means that pin is touching ground all the time. <b>Each press still does its job</b> (prints its flier), so unplug the printer first if you don't want labels while testing.</small>
 <div id=pt style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px"></div><small id=pm></small></div>
 <script>(function(){var box=document.getElementById('pt'),m=document.getElementById('pm');
 function cell(t,s,a){return '<div style="min-width:64px;padding:8px 6px;border-radius:8px;text-align:center;font-weight:700;background:'+(a?'#2e7d32':'#ddd')+';color:'+(a?'#fff':'#333')+'">'+t+'<br><small style="font-weight:400;color:inherit">'+s+'</small></div>'}
