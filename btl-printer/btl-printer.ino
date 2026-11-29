@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.20.1"
+#define FIRMWARE_VERSION "1.20.2"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1067,11 +1067,14 @@ const char FILE_TOOL[] PROGMEM = R"HTML(<div class=card><b>Make a flier from a f
 var $=function(i){return document.getElementById(i)},CDN='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/',SRC=[],META={fliers:[]};
 function st(k,v){try{if(v===undefined)return localStorage.getItem('btl_u'+k);localStorage.setItem('btl_u'+k,v)}catch(e){return null}}
 ['w','h','d'].forEach(function(k){var v=st(k);if(v)$('u'+k).value=v});
+// "Load a file here" in a flier's box: this card moves under that flier, with that slot picked
+document.querySelectorAll('button.lf').forEach(function(b){b.onclick=function(){window.btlUslot=+b.dataset.n;var card=$('uf').closest('.card'),f=b.closest('form');
+if(f&&card)f.after(card);if($('us').options.length)$('us').value=b.dataset.n;$('uf').value='';$('uf').click()}});
 function load(u){return new Promise(function(ok,no){var s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=no;document.head.appendChild(s)})}
 function libs(){return window.pdfjsLib?Promise.resolve():load(CDN+'pdf.min.js').then(function(){return load(CDN+'pdf.worker.min.js')})}
 function slots(){fetch('/fliers.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){META=j;var s=$('us'),have={};s.textContent='';
 j.fliers.forEach(function(f){have[f.n]=f});for(var n=1;n<=7;n++){var o=document.createElement('option');o.value=n;o.textContent='Flier '+n+(have[n]?' (replaces '+(have[n].name||'what\'s there')+')':' (empty)');s.appendChild(o)}
-for(n=1;n<=7;n++)if(!have[n]){s.value=n;break}})}
+for(n=1;n<=7;n++)if(!have[n]){s.value=n;break}if(window.btlUslot)s.value=window.btlUslot})}
 function size(){var dpi=+$('ud').value;return{dpi:dpi,W:Math.ceil(Math.round((parseFloat($('uw').value)||4)*dpi)/8)*8,H:Math.round((parseFloat($('uh').value)||6)*dpi)}}
 function draw(){var z=size(),g=$('ug');g.textContent='';SRC.forEach(function(src){var c=document.createElement('canvas');c.width=z.W;c.height=z.H;
 var x=c.getContext('2d'),sw=src.width,sh=src.height,rot=(sw>sh)!=(z.W>z.H);x.fillStyle='#fff';x.fillRect(0,0,z.W,z.H);x.save();
@@ -1638,6 +1641,7 @@ void handleRoot() {
            "<label>Name</label><input name=name maxlength=30 placeholder=\"e.g. Menu\" value=\"" + htmlEsc(flierName[n]) + "\">"
            "<button name=do value=rename style=\"background:#666\">Save name</button> "
            "<button name=do value=save class=sv style=\"background:#2563c9\">Save next print here</button> "
+           "<button type=button class=lf data-n=" + String(n) + " style=\"background:#2563c9\">Load a file here</button> "
            "<button name=do value=delete style=\"background:#999\"" + dis + ">Delete flier</button>"
            "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small>Move to:</small>"
            "<select name=to style=\"padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\"" + dis + " aria-label=\"Slot to move this flier to\">" + moveOptions(n) + "</select>"
