@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.20.4"
+#define FIRMWARE_VERSION "1.21.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -62,6 +62,7 @@ bool improvConnect(const char *ssid, const char *password) {
 Preferences prefs;
 String cfgSsid, cfgPass, cfgQueueUrl, cfgQueueToken;
 String cfgLang = "zpl";  // printer language for queued picture labels: "zpl" or "tspl"
+bool cfgOffNotice = true;  // print a notice label when orders can't come through for 2 hours
 
 void loadSettings() {
   prefs.begin("bridge", true);
@@ -70,6 +71,7 @@ void loadSettings() {
   cfgQueueUrl = prefs.getString("qurl", "");
   cfgQueueToken = prefs.getString("qtok", "");
   cfgLang = prefs.getString("lang", "zpl");
+  cfgOffNotice = prefs.getBool("offnote", true);
   prefs.end();
 }
 
@@ -80,6 +82,7 @@ void saveSettings() {
   prefs.putString("lang", cfgLang);
   prefs.putString("qurl", cfgQueueUrl);
   prefs.putString("qtok", cfgQueueToken);
+  prefs.putBool("offnote", cfgOffNotice);
   prefs.end();
 }
 
@@ -864,6 +867,7 @@ static bool printLabelImage(const PngDec &d, String text, String note) {
 
 static bool isPng(const uint8_t *b, size_t n) { return n > 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G'; }
 
+bool queueDown = false;  // the order queue couldn't be reached on the last try
 void pollQueue() {
   if (cfgQueueUrl.isEmpty() || !printerReady || WiFi.status() != WL_CONNECTED) return;
   if (millis() - lastPoll < QUEUE_POLL_SECONDS * 1000UL) return;
@@ -879,7 +883,6 @@ void pollQueue() {
   http.addHeader("X-Bridge-Page", "http://" + WiFi.localIP().toString() + "/");  // lets the queue's settings page link back here
   http.addHeader("Authorization", "Bearer " + cfgQueueToken);
   int code = http.GET();
-  static bool queueDown = false;
   if (code <= 0) { if (!queueDown) { queueDown = true; logNote(("Queue: couldn't reach the server (" + String(code) + ")").c_str()); } }
   else if (queueDown) { queueDown = false; logNote("Queue: server reachable again"); }
   if (code != 200) { http.end(); if (code != 204 && code > 0) logEvent("Queue: HTTP " + String(code)); return; }
@@ -932,6 +935,8 @@ void pollQueue() {
 WebServer web(80);
 DNSServer dns;
 bool setupMode = false;
+bool setupFromFail = false;  // setup mode only because the saved Wi-Fi didn't answer (router off?)
+uint32_t setupSince = 0;
 
 String htmlEsc(const String &s) {
   String o; for (char ch : s) { if (ch == '<') o += "&lt;"; else if (ch == '>') o += "&gt;"; else if (ch == '"') o += "&quot;"; else if (ch == '&') o += "&amp;"; else o += ch; }
@@ -1682,6 +1687,8 @@ void handleRoot() {
        "<label>Printer language <small>(for shipping labels from the queue)</small></label><select name=lang style=\"width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\">"
        "<option value=zpl" + String(cfgLang == "zpl" ? " selected" : "") + ">ZPL (Zebra, RONGTA, most 4x6 printers)</option>"
        "<option value=tspl" + String(cfgLang == "tspl" ? " selected" : "") + ">TSPL (Rollo and many budget label printers)</option></select>"
+       "<label style=\"display:flex;gap:8px;align-items:center;font-weight:400\"><input type=checkbox name=offnote value=1 style=width:auto" + String(cfgOffNotice ? " checked" : "") + "> "
+       "Print a notice label if orders can't come through for 2 hours</label>"
        "<label>This board's name</label><input name=host value=\"" + htmlEsc(hostName) + "\" autocomplete=off spellcheck=false>"
        "<small>Replacing a board that broke? Type the old board's name here (for example <code>btl-printer-6b1c</code>; it's in your computer's printer settings, under Ports) "
        "and turn the old board off. Your computers' printers and bookmarks then find this board instead, with nothing to set up again. "
@@ -1700,6 +1707,7 @@ void handleSave() {
   while (cfgQueueUrl.endsWith("/")) cfgQueueUrl.remove(cfgQueueUrl.length() - 1);
   if (web.arg("qtok").length()) cfgQueueToken = web.arg("qtok");
   if (web.arg("lang") == "tspl" || web.arg("lang") == "zpl") cfgLang = web.arg("lang");
+  cfgOffNotice = web.hasArg("offnote");
   String nh = web.arg("host"); nh.trim(); nh.toLowerCase(); if (nh.endsWith(".local")) nh.remove(nh.length() - 6);
   if (nh.length() && nh != hostName && validHost(nh)) { setHostPref(nh); logEvent("Board name changed to " + nh); hostName = nh; }
   saveSettings();
@@ -1873,6 +1881,7 @@ void handleUpdateDone() {
 // ---------------------------------------------------------------- Wi-Fi
 void startSetupMode() {
   setupMode = true;
+  setupSince = millis();
   WiFi.mode(WIFI_AP);
   WiFi.softAP(SETUP_AP_NAME);
   dns.start(53, "*", WiFi.softAPIP());  // send every address to the setup page
@@ -1887,7 +1896,7 @@ void startWifi() {
   uint32_t t0 = millis();
   // Saved fliers don't need Wi-Fi, so keep the buttons working while it connects.
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { serviceButtons(); serviceFlierJob(); updateLed(); delay(10); }
-  if (WiFi.status() != WL_CONNECTED) { logEvent("Couldn't join " + cfgSsid); startSetupMode(); return; }
+  if (WiFi.status() != WL_CONNECTED) { logEvent("Couldn't join " + cfgSsid); setupFromFail = true; startSetupMode(); return; }
   WiFi.setSleep(false);  // keeps network printing responsive
   MDNS.begin(hostName.c_str());
   MDNS.setInstanceName(hostName.c_str());
@@ -1898,6 +1907,101 @@ void startWifi() {
 }
 
 // ---------------------------------------------------------------- main
+
+// ---- staying online. If Wi-Fi stays lost the board restarts itself (after 5 min, then 30 min, then
+// every 2 h), carrying the last log lines and the outage time across the restart. If orders can't
+// come through for 2 hours (no Wi-Fi, or the order queue can't be reached), it prints one notice label.
+#define HOUR_MS 3600000UL
+RTC_NOINIT_ATTR static uint32_t rtcMagic, rtcOffMs, rtcRestarts, rtcNoticed, rtcLogN;
+RTC_NOINIT_ATTR static char rtcLog[10][LOG_CHARS];
+static const uint32_t RTC_OK = 0xB71F0FF5;
+static uint32_t offSince = 0, offCarry = 0, wifiLostAt = 0;
+static bool offNoticed = false, queueKicked = false;
+
+void restoreAfterRestart() {
+  bool ours = rtcMagic == RTC_OK && esp_reset_reason() == ESP_RST_SW;
+  if (ours) {
+    if (rtcLogN > 10) rtcLogN = 10;
+    logNote("Restarted by itself to get back online. Before that:");
+    for (uint32_t i = 0; i < rtcLogN; i++) { rtcLog[i][LOG_CHARS - 1] = 0; logNote((String("  ") + rtcLog[i]).c_str()); }
+    offCarry = rtcOffMs; offNoticed = rtcNoticed == 1;
+  } else rtcRestarts = 0;
+  rtcMagic = 0;
+}
+
+void restartToRecover(const String &why, uint32_t offMs) {
+  logEvent(why);
+  portENTER_CRITICAL(&logMux);
+  uint16_t n = logCount < 10 ? logCount : 10;
+  for (uint16_t i = 0; i < n; i++) memcpy(rtcLog[i], logText[(logNext + LOG_LINES - n + i) % LOG_LINES], LOG_CHARS);
+  portEXIT_CRITICAL(&logMux);
+  rtcLogN = n; rtcOffMs = offMs; rtcNoticed = offNoticed ? 1 : 0; rtcRestarts++; rtcMagic = RTC_OK;
+  delay(300);
+  ESP.restart();
+}
+
+// A plain notice in the printer's own fonts (4x6), so it needs no picture.
+void printOfflineNotice(uint32_t offMs, bool wifiOk) {
+  String hrs = String(offMs / HOUR_MS);
+  String why = wifiOk ? "it can't reach the order queue (is the internet down?)" : "it can't connect to your Wi-Fi";
+  String body = "No orders have come through for " + hrs + " hours: " + why + ". Check the internet and Wi-Fi, or unplug the bridge and plug it back in. Waiting orders print by themselves once it's back.";
+  String job;
+  if (cfgLang == "tspl") {
+    job = "SIZE 101.6 mm,152.4 mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nTEXT 40,50,\"5\",0,1,1,\"BRIDGE OFFLINE\"\r\n";
+    int y = 170; String line;
+    int i = 0;
+    while (i < (int)body.length()) {   // wrap at about 44 characters per line
+      int end = min((int)body.length(), i + 44);
+      if (end < (int)body.length()) { int sp = body.lastIndexOf(' ', end); if (sp > i) end = sp; }
+      line = body.substring(i, end); line.replace("\"", "'");
+      job += "TEXT 40," + String(y) + ",\"3\",0,1,1,\"" + line + "\"\r\n";
+      y += 36; i = end + 1;
+    }
+    job += "TEXT 40," + String(y + 30) + ",\"2\",0,1,1,\"" + hostName + ".local\"\r\nPRINT 1,1\r\n";
+  } else {
+    job = "^XA^PW812^LH0,0^FO40,60^A0N,90,90^FDBRIDGE OFFLINE^FS^FO40,190^A0N,46,46^FB730,12,10,L^FD" + body + "^FS"
+          "^FO40,1100^A0N,32,32^FD" + hostName + ".local^FS^XZ";
+  }
+  bool ok = printerWrite((const uint8_t *)job.c_str(), job.length());
+  logEvent(String(ok ? "Printed" : "Couldn't print") + " the offline notice (" + hrs + " h without orders)");
+}
+
+// In setup mode only because the saved Wi-Fi didn't answer (often the router was still starting after
+// a power cut): if nobody joins the setup network, restart every 3 minutes to try the saved Wi-Fi again.
+void serviceSetupRetry() {
+  if (!setupFromFail) return;
+  if (WiFi.softAPgetStationNum() > 0) { setupSince = millis(); return; }
+  uint32_t off = offCarry + millis();
+  if (!offNoticed && cfgOffNotice && cfgQueueUrl.length() && off >= 2 * HOUR_MS && printerReady) { offNoticed = true; printOfflineNotice(off, false); }
+  if (millis() - setupSince > 3 * 60000UL) restartToRecover("Couldn't join the saved Wi-Fi: restarting to try again", off);
+}
+
+void serviceHealth() {
+  bool wifiOk = WiFi.status() == WL_CONNECTED;
+  bool ok = wifiOk && !(cfgQueueUrl.length() && queueDown);
+  if (ok) {
+    if (offSince && offNoticed) logEvent("Back online: orders can come through again");
+    offSince = 0; offCarry = 0; wifiLostAt = 0; offNoticed = false; queueKicked = false; rtcRestarts = 0;
+    return;
+  }
+  if (!offSince) offSince = millis();
+  uint32_t off = offCarry + (millis() - offSince);
+  if (!wifiOk) {
+    if (!wifiLostAt) wifiLostAt = millis();
+    uint32_t wait = rtcRestarts == 0 ? 5 * 60000UL : rtcRestarts == 1 ? 30 * 60000UL : 2 * HOUR_MS;
+    if (millis() - wifiLostAt > wait && !jobLeft)
+      restartToRecover("Wi-Fi lost for " + String((millis() - wifiLostAt) / 60000) + " min: restarting to get back online", off);
+  } else {
+    wifiLostAt = 0;
+    // Wi-Fi says connected but the queue can't be reached: reconnect once, in case the link went stale
+    if (!queueKicked && off > 15 * 60000UL) { queueKicked = true; logEvent("Order queue unreachable for 15 min: reconnecting Wi-Fi"); WiFi.disconnect(); WiFi.reconnect(); }
+  }
+  if (!offNoticed && cfgOffNotice && cfgQueueUrl.length() && off >= 2 * HOUR_MS && printerReady && !jobLeft) {
+    offNoticed = true;
+    printOfflineNotice(off, wifiOk);
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   improv.begin("BTL Print Bridge", FIRMWARE_VERSION, "ESP32-S3", "BTL Print Bridge", improvConnect);
@@ -1906,6 +2010,7 @@ void setup() {
   usbLock = xSemaphoreCreateMutex();
   loadSettings();
   logNote((String("Started, version " FIRMWARE_VERSION ". Last restart: ") + restartReason()).c_str());
+  restoreAfterRestart();
   { esp_reset_reason_t r = esp_reset_reason();
     if ((r == ESP_RST_TASK_WDT || r == ESP_RST_INT_WDT || r == ESP_RST_WDT || r == ESP_RST_PANIC) && stageMagic == 0xB71F00D5) {
       stage[sizeof stage - 1] = 0;
@@ -1968,7 +2073,7 @@ void loop() {
   at("idle");
   improv.handle();
   if (restartSoon && millis() > restartAt) ESP.restart();
-  if (setupMode) dns.processNextRequest();
+  if (setupMode) { dns.processNextRequest(); serviceSetupRetry(); }
   at("answering the page"); web.handleClient();
   updateLed();
   if (!setupMode) {
@@ -1977,6 +2082,7 @@ void loop() {
     at("printing a saved flier"); serviceFlierJob();
     at("reprinting"); serviceReprint();
     at("checking the order queue"); pollQueue();
+    at("checking it's online"); serviceHealth();
     at("idle");
     if (WiFi.status() != WL_CONNECTED) { static uint32_t lastTry = 0; if (millis() - lastTry > 30000) { lastTry = millis(); WiFi.reconnect(); } }
   }
