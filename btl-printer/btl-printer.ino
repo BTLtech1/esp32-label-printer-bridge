@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.21.0"
+#define FIRMWARE_VERSION "1.22.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -118,14 +118,16 @@ String urlEnc(const String &s) {
 
 
 // ---------------------------------------------------------------- troubleshooting log
-// The last LOG_LINES events, kept in memory (cleared by a restart) and shown on the page so
-// people can copy them into a bug report. Never holds the Wi-Fi name or password, the queue
+// The last LOG_LINES events, kept in memory and shown on the page so people can copy them into a
+// bug report. They're also saved to storage a few seconds later (serviceLogFile), so a restart or
+// unplugging doesn't lose what happened before it. Never holds the Wi-Fi name or password, the queue
 // URL or token, or the contents of any print job: only what happened, when, and how big.
 #define LOG_LINES 80
 #define LOG_CHARS 100
 static char logText[LOG_LINES][LOG_CHARS];
 static uint32_t logAt[LOG_LINES];
 static uint16_t logNext = 0, logCount = 0;
+static uint32_t logTotal = 0;   // lines ever added since start (line t sits at logText[t % LOG_LINES])
 static portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
 
 // Adds a line to the log only (safe to call from any task).
@@ -135,6 +137,7 @@ void logNote(const char *s) {
   logAt[logNext] = millis();
   logNext = (logNext + 1) % LOG_LINES;
   if (logCount < LOG_LINES) logCount++;
+  logTotal++;
   portEXIT_CRITICAL(&logMux);
 }
 
@@ -393,6 +396,62 @@ static uint8_t netBuf[USB_CHUNK_BYTES];
 // A flier is a print job saved byte-for-byte in flash (/flierN.bin). Because it's exactly what
 // the printer's own driver produced, it reprints correctly on that printer.
 bool fsReady = false;
+
+// ---- the saved log. Each log line is appended to /log.txt a few seconds after it happens (from the
+// main loop, never from the USB tasks). At 32 KB the file becomes /log-old.txt and a new one starts,
+// so the two never take more than 64 KB. At start the last lines are read back into prevLog for the
+// page. Batching writes keeps flash wear tiny (a few writes a day on a quiet board).
+#define LOG_FILE "/log.txt"
+#define LOG_OLD "/log-old.txt"
+#define LOG_FILE_MAX 32768
+#define PREV_LINES 30
+String prevLog;                 // the last lines saved before this start
+static uint32_t logSaved = 0;   // logTotal already written to the file
+static uint32_t logSavedAt = 0;
+
+void loadPrevLog() {
+  if (!fsReady) return;
+  File f = FFat.open(LOG_FILE, "r");
+  if (!f) return;
+  size_t z = f.size(), from = z > 4096 ? z - 4096 : 0;
+  f.seek(from);
+  String tail = f.readString();
+  f.close();
+  if (from) { int nl = tail.indexOf('\n'); tail = nl >= 0 ? tail.substring(nl + 1) : String(""); }   // drop the cut-off first line
+  int lines = 0, cut = tail.length();
+  while (cut > 0) {   // keep the last PREV_LINES lines
+    int nl = tail.lastIndexOf('\n', cut - 2);
+    if (++lines > PREV_LINES) { tail = tail.substring(cut); break; }
+    cut = nl + 1;
+    if (nl < 0) break;
+  }
+  prevLog = tail;
+}
+
+// Writes the new log lines to storage. `now` skips the wait (used just before a restart).
+void serviceLogFile(bool now = false) {
+  if (!fsReady || logSaved == logTotal) return;
+  if (!now && millis() - logSavedAt < 5000) return;
+  logSavedAt = millis();
+  if (FFat.freeBytes() < 65536) { logSaved = logTotal; return; }   // storage nearly full: fliers come first
+  File f = FFat.open(LOG_FILE, "a");
+  if (!f) return;
+  static char line[LOG_CHARS];
+  for (;;) {
+    uint32_t at = 0; bool more;
+    portENTER_CRITICAL(&logMux);
+    if (logTotal - logSaved > logCount) logSaved = logTotal - logCount;   // more lines than the memory holds: skip the lost ones
+    more = logSaved < logTotal;
+    if (more) { uint16_t k = logSaved % LOG_LINES; memcpy(line, logText[k], LOG_CHARS); at = logAt[k]; logSaved++; }
+    portEXIT_CRITICAL(&logMux);
+    if (!more) break;
+    f.print(upTime(at)); f.print("  "); f.println(line);
+  }
+  bool full = f.size() > LOG_FILE_MAX;
+  f.close();
+  if (full) { FFat.remove(LOG_OLD); FFat.rename(LOG_FILE, LOG_OLD); }
+}
+
 int captureSlot = 0;          // 1..FLIER_COUNT while "save the next print" is armed
 uint32_t captureUntil = 0;
 String flierName[FLIER_COUNT + 1];
@@ -1207,7 +1266,7 @@ var h=cell('BOOT','GPIO 0',j.boot);j.keys.forEach(function(k,i){h+=cell('Key '+(
 .catch(function(){m.textContent='Lost contact with the board, retrying...';setTimeout(tick,1000)})}tick();})();</script>)HTML";
 
 const char LOG_TOOL[] PROGMEM = R"HTML(<div class=card><b>Troubleshooting log</b><br><small>Something not working? Click <b>Copy log</b> and paste it into your message when you ask for help.
-It has no passwords, no Wi-Fi name and nothing from your labels. It starts fresh each time the board restarts, so copy it before unplugging.</small><br>
+It has no passwords, no Wi-Fi name and nothing from your labels. It's kept through restarts and unplugging, so it also shows what happened before the last one. <a href=/log-file>Download the full saved log</a></small><br>
 <button id=lc type=button>Copy log</button> <button id=lr type=button style="background:#666">Refresh</button> <small id=lm></small>
 <textarea id=lt readonly rows=10 wrap=off style="width:100%;box-sizing:border-box;margin-top:10px;padding:8px;border:1px solid #ccc;border-radius:8px;font:12px ui-monospace,Consolas,monospace;white-space:pre"></textarea></div>
 <script>(function(){
@@ -1567,6 +1626,7 @@ void handleLog() {
   t += "Storage: " + (fsReady ? String(FFat.freeBytes() / 1024) + " KB free of " + String(FFat.totalBytes() / 1024) + " KB" : String("not available")) + "\n";
   t += "Fliers:";
   for (int n = 1; n <= FLIER_COUNT; n++) { size_t z = flierSize(n); t += " " + String(n) + "=" + (z ? String(z / 1024 + 1) + "KB" : String("empty")); }
+  if (prevLog.length()) t += "\n\nSaved from before the last restart or unplug (newest last):\n" + prevLog;
   t += "\n\nTime since start, then what happened (newest last):\n";
   static char line[LOG_CHARS]; uint32_t at = 0;
   for (uint16_t i = 0;; i++) {
@@ -1579,6 +1639,26 @@ void handleLog() {
   }
   web.sendHeader("Cache-Control", "no-store");
   web.send(200, "text/plain; charset=utf-8", t);
+}
+
+// The whole saved log (older file first), for a bug report.
+void handleLogFile() {
+  web.sendHeader("Cache-Control", "no-store");
+  web.sendHeader("Content-Disposition", "attachment; filename=\"" + hostName + "-log.txt\"");
+  web.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  web.send(200, "text/plain; charset=utf-8", "");
+  serviceLogFile(true);
+  web.sendContent("BTL Print Bridge saved log, version " FIRMWARE_VERSION ". Each \"Started\" line is a restart; times count from that start.\n\n");
+  static uint8_t buf[1024];
+  for (const char *path : {LOG_OLD, LOG_FILE}) {
+    if (!fsReady) break;
+    File f = FFat.open(path, "r");
+    if (!f) continue;
+    size_t n;
+    while ((n = f.read(buf, sizeof buf)) > 0) web.sendContent((const char *)buf, n);
+    f.close();
+  }
+  web.sendContent("");
 }
 
 // Saved fliers: instant feedback. "Save next print here" is sent in the background so the page
@@ -1712,6 +1792,7 @@ void handleSave() {
   if (nh.length() && nh != hostName && validHost(nh)) { setHostPref(nh); logEvent("Board name changed to " + nh); hostName = nh; }
   saveSettings();
   web.send(200, "text/html", String(FPSTR(PAGE_HEAD)) + "<div class=card>Saved. Restarting&hellip; Reconnect to your normal Wi-Fi and open <a href=\"http://" + hostName + ".local/\">http://" + hostName + ".local</a></div>");
+  serviceLogFile(true);
   delay(1500);
   ESP.restart();
 }
@@ -1922,8 +2003,11 @@ void restoreAfterRestart() {
   bool ours = rtcMagic == RTC_OK && esp_reset_reason() == ESP_RST_SW;
   if (ours) {
     if (rtcLogN > 10) rtcLogN = 10;
-    logNote("Restarted by itself to get back online. Before that:");
-    for (uint32_t i = 0; i < rtcLogN; i++) { rtcLog[i][LOG_CHARS - 1] = 0; logNote((String("  ") + rtcLog[i]).c_str()); }
+    if (prevLog.length()) logNote("Restarted by itself to get back online (what happened before is in the saved part above).");
+    else {
+      logNote("Restarted by itself to get back online. Before that:");
+      for (uint32_t i = 0; i < rtcLogN; i++) { rtcLog[i][LOG_CHARS - 1] = 0; logNote((String("  ") + rtcLog[i]).c_str()); }
+    }
     offCarry = rtcOffMs; offNoticed = rtcNoticed == 1;
   } else rtcRestarts = 0;
   rtcMagic = 0;
@@ -1936,6 +2020,7 @@ void restartToRecover(const String &why, uint32_t offMs) {
   for (uint16_t i = 0; i < n; i++) memcpy(rtcLog[i], logText[(logNext + LOG_LINES - n + i) % LOG_LINES], LOG_CHARS);
   portEXIT_CRITICAL(&logMux);
   rtcLogN = n; rtcOffMs = offMs; rtcNoticed = offNoticed ? 1 : 0; rtcRestarts++; rtcMagic = RTC_OK;
+  serviceLogFile(true);
   delay(300);
   ESP.restart();
 }
@@ -2009,6 +2094,8 @@ void setup() {
   xferDone = xSemaphoreCreateBinary();
   usbLock = xSemaphoreCreateMutex();
   loadSettings();
+  fsReady = FFat.begin(true);  // formats the storage area the first time
+  loadPrevLog();
   logNote((String("Started, version " FIRMWARE_VERSION ". Last restart: ") + restartReason()).c_str());
   restoreAfterRestart();
   { esp_reset_reason_t r = esp_reset_reason();
@@ -2028,7 +2115,6 @@ void setup() {
       up = false; char b[48]; snprintf(b, sizeof b, "Wi-Fi: dropped (reason %d)", (int)info.wifi_sta_disconnected.reason); logNote(b);
     }
   });
-  fsReady = FFat.begin(true);  // formats the storage area the first time
   { Preferences p; p.begin("btl", true); for (int n = 1; n <= FLIER_COUNT; n++) { flierName[n] = p.getString(("f" + String(n)).c_str(), ""); flierBatch[n] = p.getInt(("b" + String(n)).c_str(), 10);
       int a = p.getInt(("a" + String(n)).c_str(), n); btnAct[n] = (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) ? a : n; } p.end(); }
   pinMode(0, INPUT_PULLUP);
@@ -2043,6 +2129,7 @@ void setup() {
   web.on("/", handleRoot);
   web.on("/status", handleStatus);
   web.on("/log", handleLog);
+  web.on("/log-file", handleLogFile);
   web.on("/pins", handlePins);
   web.on("/fliers.json", handleFliersJson);
   web.on("/flier-file", handleFlierFile);
@@ -2072,7 +2159,7 @@ void setup() {
 void loop() {
   at("idle");
   improv.handle();
-  if (restartSoon && millis() > restartAt) ESP.restart();
+  if (restartSoon && millis() > restartAt) { serviceLogFile(true); ESP.restart(); }
   if (setupMode) { dns.processNextRequest(); serviceSetupRetry(); }
   at("answering the page"); web.handleClient();
   updateLed();
@@ -2086,5 +2173,7 @@ void loop() {
     at("idle");
     if (WiFi.status() != WL_CONNECTED) { static uint32_t lastTry = 0; if (millis() - lastTry > 30000) { lastTry = millis(); WiFi.reconnect(); } }
   }
+  at("saving the log"); serviceLogFile();
+  at("idle");
   delay(1);
 }
