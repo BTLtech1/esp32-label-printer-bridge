@@ -926,6 +926,7 @@ static bool printLabelImage(const PngDec &d, String text, String note) {
 
 static bool isPng(const uint8_t *b, size_t n) { return n > 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G'; }
 
+uint32_t queueFailSince = 0;  // when queued orders started failing to print (0 = printing fine)
 bool queueDown = false;  // the order queue couldn't be reached on the last try
 void pollQueue() {
   if (cfgQueueUrl.isEmpty() || !printerReady || WiFi.status() != WL_CONNECTED) return;
@@ -975,7 +976,8 @@ void pollQueue() {
   }
   free(job);
   lastEnd(ok);
-  if (!ok) { logEvent("Queue: job " + id + " FAILED, will retry"); return; }
+  if (!ok) { if (!queueFailSince) queueFailSince = millis() | 1; logEvent("Queue: job " + id + " FAILED, will retry"); return; }
+  queueFailSince = 0;
   jobsPrinted++;
   logEvent("Printed queued job " + id);
   if (id.length()) { recentJobs[recentNext] = id; recentNext = (recentNext + 1) % 16; }
@@ -2064,9 +2066,17 @@ void serviceSetupRetry() {
 void serviceHealth() {
   bool wifiOk = WiFi.status() == WL_CONNECTED;
   bool ok = wifiOk && !(cfgQueueUrl.length() && queueDown);
+  // Orders arrive but keep failing to print for 10 min: restart, which resets the printer's USB
+  // connection (the same thing unplugging did). Waits grow like the ones above if it keeps happening.
+  if (queueFailSince && printerReady && !jobLeft) {
+    uint32_t failWait = rtcRestarts == 0 ? 10 * 60000UL : rtcRestarts == 1 ? 30 * 60000UL : 2 * HOUR_MS;
+    if (millis() - queueFailSince > failWait)
+      restartToRecover("Orders failed to print for " + String((millis() - queueFailSince) / 60000) + " min: restarting to reset the printer connection", 0);
+  }
   if (ok) {
     if (offSince && offNoticed) logEvent("Back online: orders can come through again");
-    offSince = 0; offCarry = 0; wifiLostAt = 0; offNoticed = false; queueKicked = false; rtcRestarts = 0;
+    offSince = 0; offCarry = 0; wifiLostAt = 0; offNoticed = false; queueKicked = false;
+    if (!queueFailSince) rtcRestarts = 0;
     return;
   }
   if (!offSince) offSince = millis();
@@ -2078,8 +2088,13 @@ void serviceHealth() {
       restartToRecover("Wi-Fi lost for " + String((millis() - wifiLostAt) / 60000) + " min: restarting to get back online", off);
   } else {
     wifiLostAt = 0;
-    // Wi-Fi says connected but the queue can't be reached: reconnect once, in case the link went stale
-    if (!queueKicked && off > 15 * 60000UL) { queueKicked = true; logEvent("Order queue unreachable for 15 min: reconnecting Wi-Fi"); WiFi.disconnect(); WiFi.reconnect(); }
+    // Wi-Fi says connected but the queue can't be reached: reconnect once, in case the link went stale.
+    // If that doesn't bring it back, restart (a full restart resets the Wi-Fi chip, like unplugging).
+    uint32_t here = millis() - offSince;   // this time since starting (off also counts before a restart)
+    uint32_t wait = rtcRestarts == 0 ? 30 * 60000UL : rtcRestarts == 1 ? 60 * 60000UL : 2 * HOUR_MS;
+    if (!queueKicked && here > 15 * 60000UL) { queueKicked = true; logEvent("Order queue unreachable for 15 min: reconnecting Wi-Fi"); WiFi.disconnect(); WiFi.reconnect(); }
+    else if (queueKicked && here > wait && !jobLeft)
+      restartToRecover("Order queue still unreachable after " + String(here / 60000) + " min: restarting to get back online", off);
   }
   if (!offNoticed && cfgOffNotice && cfgQueueUrl.length() && off >= 2 * HOUR_MS && printerReady && !jobLeft) {
     offNoticed = true;
