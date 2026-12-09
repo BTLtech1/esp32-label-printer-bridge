@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.22.0"
+#define FIRMWARE_VERSION "1.23.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -559,59 +559,90 @@ void serviceFlierJob() {
   if (!jobLeft) logEvent("Printed " + flierLabel(jobFlier) + (jobDone > 1 ? " x " + String(jobDone) : String("")));
 }
 
+// Button presses and releases are caught by an interrupt and stamped with their time, then handled
+// here. So a click still counts right when it happens while the main loop is busy (checking the
+// order queue takes a second or two every 5 seconds). Before 1.23 the keys were only read by the
+// loop: a release during a busy moment was missed, and the next press looked like a 2-second hold
+// (which prints the whole batch).
+#define BTN_KEYS (FLIER_COUNT + 1)   // 0 = the board's BOOT button, 1..FLIER_COUNT = wired buttons
+struct BtnEdge { uint8_t k; uint8_t down; uint32_t at; };
+static BtnEdge btnQ[64];
+static volatile uint16_t btnQHead = 0, btnQTail = 0;
+static portMUX_TYPE btnMux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t btnPins[BTN_KEYS];
+
+static void btnIsr(void *arg) {
+  uint8_t k = (uint8_t)(uintptr_t)arg;
+  uint32_t at = (uint32_t)(esp_timer_get_time() / 1000);
+  uint8_t down = gpio_get_level((gpio_num_t)btnPins[k]) == 0;
+  portENTER_CRITICAL_ISR(&btnMux);
+  uint16_t n = (btnQHead + 1) % 64;
+  if (n != btnQTail) { btnQ[btnQHead] = {k, down, at}; btnQHead = n; }   // full: dropped (resynced below)
+  portEXIT_CRITICAL_ISR(&btnMux);
+}
+
+void startButtons() {
+  btnPins[0] = 0;
+  for (int k = 1; k < BTN_KEYS; k++) btnPins[k] = flierPins[k - 1];
+  for (int k = 0; k < BTN_KEYS; k++) { pinMode(btnPins[k], INPUT_PULLUP); attachInterruptArg(btnPins[k], btnIsr, (void *)(uintptr_t)k, CHANGE); }
+}
+
 void serviceButtons() {
-  static uint32_t downAt[FLIER_COUNT + 1] = {}, upAt[FLIER_COUNT + 1] = {};
-  static int clicks[FLIER_COUNT + 1] = {};
-  static bool held[FLIER_COUNT + 1] = {};
+  static bool isDown[BTN_KEYS] = {}, held[BTN_KEYS] = {};
+  static uint32_t downAt[BTN_KEYS] = {}, upAt[BTN_KEYS] = {}, lastEdge[BTN_KEYS] = {};
+  static int clicks[BTN_KEYS] = {};
   static uint32_t lastAction = 0;
-  // Wired buttons: GPIO pins. Each does what it's set to on the page (btnAct): by default
-  // button N prints flier N. The button already says which flier, so its clicks say how many:
-  // click 3 times = 3 copies (up to MAX_CLICKS). Hold 2 s = that flier's batch. Press while
-  // printing = stop. (The BOOT button below is different: its clicks pick the flier.)
-  auto act = [&](int i, bool hold, int count) {
-    int a = btnAct[i];
+  // Wired buttons (1..7) each do what they're set to on the page (btnAct): by default button N prints
+  // flier N, and its clicks say how many: click 3 times = 3 copies (up to MAX_CLICKS). Hold 2 s = that
+  // flier's batch. Press while printing = stop.
+  // The BOOT button (0) is different: 1 to FLIER_COUNT quick clicks pick the flier (more count as the
+  // last one), holding on the last click prints that flier's batch, any press while printing stops.
+  auto act = [&](int k, bool hold, int count) {
+    int a = btnAct[k];
     if (a == ACT_STOP) stopFlier();
     else if (a == ACT_REPRINT) reprintPending = min(reprintPending + count, MAX_CLICKS);
     else startFlier(a, hold ? flierBatch[constrain(a, 1, FLIER_COUNT)] : count);
   };
-  for (int i = 1; i <= FLIER_COUNT; i++) {
-    bool down = digitalRead(flierPins[i - 1]) == LOW;
-    if (down && !downAt[i]) {                       // just pressed
-      downAt[i] = millis(); held[i] = false;
-      { char b[48]; snprintf(b, sizeof b, "Key %d pressed (GPIO %d)", i, flierPins[i - 1]); logNote(b); }
-      if (batchBusy() && millis() - lastAction > 500) { stopFlier(); held[i] = true; clicks[i] = 0; lastAction = millis(); }  // any press stops a batch
-    } else if (down && !held[i] && millis() - downAt[i] > 2000) {   // held 2 s: batch
-      held[i] = true; clicks[i] = 0; lastAction = millis(); act(i, true, 1);
-    } else if (!down && downAt[i]) {                // released: count the click
-      if (!held[i] && millis() - downAt[i] > 30) {
-        if (clicks[i] < MAX_CLICKS) clicks[i]++;
-        upAt[i] = millis(); blinkUntil = millis() + 120;
-      }
-      downAt[i] = 0;
+  auto finished = [&](int k) {   // clicking stopped for 600 ms
+    lastAction = millis();
+    if (k) act(k, false, clicks[k]); else startFlier(min(clicks[0], FLIER_COUNT), 1);
+    clicks[k] = 0;
+  };
+  auto hold = [&](int k) {       // held 2 s
+    held[k] = true; lastAction = millis();
+    if (k) { clicks[k] = 0; act(k, true, 1); }
+    else { int n = min(clicks[0] + 1, FLIER_COUNT); clicks[0] = 0; startFlier(n, flierBatch[n]); }
+  };
+  auto edge = [&](int k, bool down, uint32_t at) {
+    if (down == isDown[k]) return;
+    if (!isDown[k] && clicks[k] && (int32_t)(at - upAt[k]) > 600) finished(k);   // that clicking ended before this press
+    isDown[k] = down; lastEdge[k] = at;
+    if (down) {
+      downAt[k] = at; held[k] = false;
+      if (k) { char b[48]; snprintf(b, sizeof b, "Key %d pressed (GPIO %d)", k, btnPins[k]); logNote(b); }
+      if (batchBusy() && (k == 0 || millis() - lastAction > 500)) { stopFlier(); held[k] = true; clicks[k] = 0; lastAction = millis(); }   // any press stops a batch
+    } else if (!held[k]) {
+      uint32_t len = at - downAt[k];
+      if (len > 2000) hold(k);                       // a real 2 s hold that happened while the loop was busy
+      else if (len > 30) { if (clicks[k] < MAX_CLICKS) clicks[k]++; upAt[k] = at; blinkUntil = millis() + 120; }
     }
-    if (!down && clicks[i] && millis() - upAt[i] > 600) {   // clicking finished
-      lastAction = millis(); act(i, false, clicks[i]); clicks[i] = 0;
-    }
+  };
+  for (;;) {
+    BtnEdge e; bool got = false;
+    portENTER_CRITICAL(&btnMux);
+    if (btnQTail != btnQHead) { e = btnQ[btnQTail]; btnQTail = (btnQTail + 1) % 64; got = true; }
+    portEXIT_CRITICAL(&btnMux);
+    if (!got) break;
+    if (e.k >= BTN_KEYS) continue;
+    if (e.down != isDown[e.k] && e.at - lastEdge[e.k] < 20) continue;   // contact bounce: settled below
+    edge(e.k, e.down, e.at);
   }
-  // The board's BOOT button (GPIO 0) counts clicks: 1 to FLIER_COUNT quick clicks = that flier
-  // (more clicks than that count as the last flier).
-  // Holding on the last click prints that flier's batch amount. Any press while printing stops.
-  static uint32_t bDown = 0, bLastUp = 0;
-  static int bClicks = 0;
-  static bool bHeld = false;
-  bool d = digitalRead(0) == LOW;
-  if (d && !bDown) {
-    bDown = millis(); bHeld = false;
-    if (batchBusy()) { stopFlier(); bHeld = true; bClicks = 0; lastAction = millis(); }
-  } else if (d && !bHeld && millis() - bDown > 2000) {
-    bHeld = true; lastAction = millis();
-    startFlier(min(bClicks + 1, FLIER_COUNT), flierBatch[min(bClicks + 1, FLIER_COUNT)]); bClicks = 0;
-  } else if (!d && bDown) {
-    if (!bHeld && millis() - bDown > 30) { bClicks++; bLastUp = millis(); blinkUntil = millis() + 120; }
-    bDown = 0;
-  }
-  if (!d && bClicks && millis() - bLastUp > 600) {   // clicking finished
-    lastAction = millis(); startFlier(min(bClicks, FLIER_COUNT), 1); bClicks = 0;
+  uint32_t now = millis();
+  for (int k = 0; k < BTN_KEYS; k++) {
+    bool phys = digitalRead(btnPins[k]) == LOW;
+    if (phys != isDown[k] && now - lastEdge[k] >= 20) edge(k, phys, now);   // settle bounce or a dropped edge
+    if (isDown[k] && !held[k] && now - downAt[k] > 2000) hold(k);
+    else if (!isDown[k] && clicks[k] && (int32_t)(now - upAt[k]) > 600) finished(k);
   }
 }
 
@@ -2132,8 +2163,7 @@ void setup() {
   });
   { Preferences p; p.begin("btl", true); for (int n = 1; n <= FLIER_COUNT; n++) { flierName[n] = p.getString(("f" + String(n)).c_str(), ""); flierBatch[n] = p.getInt(("b" + String(n)).c_str(), 10);
       int a = p.getInt(("a" + String(n)).c_str(), n); btnAct[n] = (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) ? a : n; } p.end(); }
-  pinMode(0, INPUT_PULLUP);
-  for (uint8_t pin : flierPins) pinMode(pin, INPUT_PULLUP);
+  startButtons();   // BOOT and the wired buttons, read by interrupt
   { uint64_t mac = ESP.getEfuseMac(); char sfx[8]; snprintf(sfx, sizeof sfx, "-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40)); hostName = String(BRIDGE_NAME) + sfx; }
   factoryName = hostName;
   { Preferences p; p.begin("bridge", true); String h = p.getString("host", ""); p.end(); if (validHost(h)) hostName = h; }   // took over a replaced board's name
