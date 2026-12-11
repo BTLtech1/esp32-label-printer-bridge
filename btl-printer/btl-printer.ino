@@ -1147,27 +1147,33 @@ stamped(P[i]).then(function(b){var f=new FormData();f.append('f',b,'label.png');
 .catch(function(t){done('Label '+(i+1)+' did not print: '+(typeof t=='string'?t:'could not reach the bridge.'))})})()};
 })();</script>)HTML";
 
-// "Print a file, or save it as a flier" card (Print now added in 1.23.0). The browser turns a PDF (every page) or a picture into labels in the
+// "Print a file" card (1.23.0: prints one-off labels; "Load a file here" in a flier box turns it into that flier's loader). The browser turns a PDF (every page) or a picture into labels in the
 // printer's language, set under Settings, and stores them in a flier slot through /flier-put.
 // The file never leaves this browser and this board. PDF.js comes from cdnjs only when a PDF is picked.
-const char FILE_TOOL[] PROGMEM = R"HTML(<div class=card><b>Print a file, or save it as a flier</b><br><small>Pick a PDF or a picture (PNG, JPG, WebP, GIF, BMP). Each PDF page becomes one label, turned into black and white. Print it now, or save it in a flier slot so the buttons print it.</small>
+const char FILE_TOOL[] PROGMEM = R"HTML(<div class=card><b id=ue>Print a file</b><br><small id=ui>Print a one-off label from a PDF or a picture (PNG, JPG, WebP, GIF, BMP). Each PDF page becomes one label, turned into black and white. To keep a file for the buttons, use <b>Load a file here</b> in a flier's box instead.</small>
 <input type=file id=uf accept=".pdf,application/pdf,image/*,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp" style="margin-top:10px">
 <div id=ux hidden><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">
 <span>Label</span><input id=uw type=number step=0.1 min=0.5 value=4 style=width:70px><span>&times;</span><input id=uh type=number step=0.1 min=0.5 value=6 style=width:70px><span>in</span>
 <select id=ud style="padding:9px;border-radius:8px" title="Printer resolution"><option value=203>203 dpi</option><option value=300>300 dpi</option></select></div>
-<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px"><span>Save as</span><select id=us style="padding:9px;border-radius:8px"></select>
+<div id=ua style="display:none;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px"><span>Save as</span><select id=us style="padding:9px;border-radius:8px"></select>
 <input id=un placeholder="Name" maxlength=30 style="flex:1;min-width:120px"></div>
 <div style="display:flex;gap:8px;align-items:center;margin-top:8px"><span>Darkness</span><input id=ut type=range min=60 max=230 value=160 style="width:140px;padding:0"></div>
 <div id=ug style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin-top:10px"></div>
-<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px"><button id=up type=button style=margin:0>Print now</button><span>copies</span><input id=uc type=number min=1 max=20 value=1 style=width:60px>
-<button id=uv type=button style="margin:0;background:#666">Save flier</button></div><small id=um></small></div></div>
+<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px"><span id=ub style="display:flex;gap:8px;align-items:center"><button id=up type=button style=margin:0>Print now</button><span>copies</span><input id=uc type=number min=1 max=20 value=1 style=width:60px></span>
+<button id=uv type=button hidden style=margin:0>Save flier</button></div><small id=um></small></div></div>
 <script>(function(){
-var $=function(i){return document.getElementById(i)},CDN='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/',SRC=[],META={fliers:[]};
+// $ looks only inside this card: the Firmware card above uses some of the same ids (uf, uv, ug, um), and before
+// 1.23.0 this card picked up the Firmware card's .bin file picker and Update button instead of its own.
+var ROOT=document.currentScript.previousElementSibling,$=function(i){return ROOT.querySelector('#'+i)},CDN='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/',SRC=[],META={fliers:[]};
 function st(k,v){try{if(v===undefined)return localStorage.getItem('btl_u'+k);localStorage.setItem('btl_u'+k,v)}catch(e){return null}}
 ['w','h','d'].forEach(function(k){var v=st(k);if(v)$('u'+k).value=v});
 // "Load a file here" in a flier's box: this card moves under that flier, with that slot picked
-document.querySelectorAll('button.lf').forEach(function(b){b.onclick=function(){window.btlUslot=+b.dataset.n;var card=$('uf').closest('.card'),f=b.closest('form');
-if(f&&card)f.after(card);if($('us').options.length)$('us').value=b.dataset.n;$('uf').value='';$('uf').click()}});
+// ...and the card switches from printing to saving: one tool, two jobs, never both at once
+function saving(n){var on=!!n;window.btlUslot=n||0;$('ua').style.display=on?'flex':'none';$('uv').hidden=!on;$('ub').style.display=on?'none':'flex';
+$('ue').textContent=on?'Load a file into Flier '+n:'Print a file';$('ui').textContent=on?'Pick a PDF or a picture. Each PDF page becomes one label of this flier, turned into black and white and saved in its slot for the buttons.':'';if(!on)$('ui').innerHTML=PRINT_DESC}
+var PRINT_DESC=$('ui').innerHTML;
+document.querySelectorAll('button.lf').forEach(function(b){b.onclick=function(){var card=$('uf').closest('.card'),f=b.closest('form');
+if(f&&card)f.after(card);saving(+b.dataset.n);if($('us').options.length)$('us').value=b.dataset.n;$('uf').value='';$('uf').click()}});
 function load(u){return new Promise(function(ok,no){var s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=no;document.head.appendChild(s)})}
 function libs(){return window.pdfjsLib?Promise.resolve():load(CDN+'pdf.min.js').then(function(){return load(CDN+'pdf.worker.min.js')})}
 function slots(){fetch('/fliers.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){META=j;var s=$('us'),have={};s.textContent='';
@@ -1188,7 +1194,7 @@ var go=/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name)?libs().then(function(){retur
 var i=1;function next(){if(i>doc.numPages||i>20)return;return doc.getPage(i).then(function(pg){var v1=pg.getViewport({scale:1}),vp=pg.getViewport({scale:1800/Math.max(v1.width,v1.height)}),c=document.createElement('canvas');
 c.width=Math.round(vp.width);c.height=Math.round(vp.height);return pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise.then(function(){SRC.push(c);i++;return next()})})}return next()})
 :new Promise(function(ok,no){var im=new Image();im.onload=function(){SRC.push(im);ok()};im.onerror=no;im.src=URL.createObjectURL(f)});
-go.then(function(){$('ux').hidden=false;slots();draw();$('um').textContent=SRC.length+' label'+(SRC.length>1?'s':'')+' from '+f.name+'. Check the preview, then press Print now, or Save flier to keep it for the buttons.';$('up').scrollIntoView({behavior:'smooth',block:'center'});$('up').focus({preventScroll:true})}).catch(function(){$('um').textContent='Could not open that file'+(window.pdfjsLib||!/pdf/i.test(f.name)?'':' (the PDF reader needs internet on this computer)')+'.'})};
+go.then(function(){$('ux').hidden=false;slots();draw();$('um').textContent=SRC.length+' label'+(SRC.length>1?'s':'')+' from '+f.name+'. Check the preview, then press '+(window.btlUslot?'Save flier.':'Print now.');var go2=$(window.btlUslot?'uv':'up');go2.scrollIntoView({behavior:'smooth',block:'center'});go2.focus({preventScroll:true})}).catch(function(){$('um').textContent='Could not open that file'+(window.pdfjsLib||!/pdf/i.test(f.name)?'':' (the PDF reader needs internet on this computer)')+'.'})};
 function job(){var z=size(),W=z.W,H=z.H,bpr=W/8,B=32,zpl=(META.lang||'zpl')!='tspl',out=[],mm=function(v){return(v*25.4).toFixed(1)};
 if(zpl)out.push('^XA^SZ2^JMA^MCY^PMN^PW'+W+'^MNW^LL'+H+'~JSN^JZY^LH0,0^LRN^XZ');
 [].forEach.call($('ug').children,function(c){var d=c.getContext('2d').getImageData(0,0,W,H).data,b=new Uint8Array(bpr*H);
