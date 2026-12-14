@@ -1323,7 +1323,7 @@ m.textContent=ok?'Copied. Paste it into your message.':'Select the text below an
 load().catch(function(){});
 })();</script>)HTML";
 
-const char FW_TOOL[] PROGMEM = R"HTML(<div class=card><b>Firmware</b> <small>version %VER%</small><br><span id=uv><small>Checking for updates&hellip;</small></span>
+const char FW_TOOL[] PROGMEM = R"HTML(<div class=card><b>Firmware</b> <small>version %VER% &middot; <a href="https://github.com/BTLtech1/esp32-label-printer-bridge/commits/main" target=_blank rel=noopener>What's new</a> &middot; <a href="https://github.com/BTLtech1/esp32-label-printer-bridge" target=_blank rel=noopener>Project on GitHub</a></small><br><span id=uv><small>Checking for updates&hellip;</small></span>
 <details style=margin-top:8px><summary style=cursor:pointer><small>Update from a file</small></summary><input id=uf type=file accept=.bin style=margin-top:8px><button id=ub type=button>Install file</button></details></div>
 <script>(function(){
 var $=function(i){return document.getElementById(i)},CUR='%VER%',BASE='https://btltech1.github.io/esp32-label-printer-bridge/';
