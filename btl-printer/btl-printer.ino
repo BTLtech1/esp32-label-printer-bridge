@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.23.2"
+#define FIRMWARE_VERSION "1.23.3"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1050,7 +1050,7 @@ const char TEXT_TOOL[] PROGMEM = R"HTML(<div class=card><b>Print text</b><br><sm
 <select id=to style="padding:9px;border-radius:8px"><option value=1>Sideways</option><option value=0>Upright</option></select>
 <label style="display:inline;margin:0;font-weight:400"><input id=tb type=checkbox checked style=width:auto> Bold</label>
 <select id=tl style="padding:9px;border-radius:8px" title="Printer language"><option>ZPL</option><option>TSPL</option></select></div>
-<canvas id=tc style="width:100%;margin-top:10px;border:1px solid #ccc;border-radius:6px;background:#fff;image-rendering:pixelated"></canvas>
+<canvas id=tc style="display:block;max-width:100%;max-height:220px;margin:10px auto 0;border:1px solid #ccc;border-radius:6px;background:#fff;image-rendering:pixelated"></canvas>
 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>Copies</span><input id=tn type=number min=1 max=999 value=1 style=width:80px>
 <button id=tp type=button style="margin:0">Print text</button><small id=tm></small></div>
 <small>Prints blank or garbled? Switch ZPL/TSPL (use whichever test label worked).</small></div>
@@ -1757,7 +1757,6 @@ void handleRoot() {
          "<form method=post action=/test style=\"display:inline\"><button>Print ZPL test</button></form> "
          "<form method=post action=/test-tspl style=\"display:inline\"><button>Print TSPL test</button></form></div>";
     h += FPSTR(TEXT_TOOL);
-    h += FPSTR(STAMP_TOOL);
     h += "<div class=card><b>Saved fliers</b><br><small>To save one: click <b>Save next print here</b> under the flier you want, then print the flier from your computer to this printer "
          "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
          "To print it: click the board's <b>BOOT</b> button 1 to " + String(FLIER_COUNT) + " times quickly for Flier 1 to " + String(FLIER_COUNT) + ". "
@@ -1821,6 +1820,7 @@ void handleRoot() {
        "This board's own name is " + factoryName + ".</small>"
        "<button>Save and restart</button></form></div>";
   h += FPSTR(PIN_TOOL);
+  if (!setupMode) h += FPSTR(STAMP_TOOL);   // for people without automatic labels, so it sits low on the page
   h += FPSTR(LOG_TOOL);
   web.send(200, "text/html", h);
 }
