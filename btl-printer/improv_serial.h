@@ -4,9 +4,10 @@
 // (https://www.improv-wifi.com/serial/), the part ESP Web Tools uses: device info,
 // current state, Wi-Fi network scan and Wi-Fi settings.
 //
-// It works like the "Improv WiFi Library" it replaces, except that it never sends a
-// device URL. Without a URL the installer shows no "Visit Device" button, so setup
-// stays on the install page from start to finish.
+// It works like the "Improv WiFi Library" it replaces, except for when it sends the
+// device URL. Right after Wi-Fi is set up it sends none, so the setup steps stay on the
+// install page. When the installer connects to a board that is already on Wi-Fi, it
+// sends http://<ip>, so the installer's menu offers "Visit Device" to open the page.
 //
 // Packet: "IMPROV" <version 1> <type> <length> <data...> <checksum> '\n'
 // checksum = low byte of the sum of every byte before it. The newline is not part of
@@ -79,7 +80,9 @@ private:
       case CMD_GET_CURRENT_STATE:
         if (WiFi.status() == WL_CONNECTED) {
           sendState(STATE_PROVISIONED);
-          sendResult(cmd, nullptr, 0);                 // no URL: no "Visit Device" button
+          String url = "http://" + WiFi.localIP().toString();   // the menu's "Visit Device" opens this
+          const char *u[1] = {url.c_str()};
+          sendResult(cmd, u, 1);
         } else {
           sendState(STATE_AUTHORIZED);
         }
