@@ -11,7 +11,7 @@
 <meta property="og:description" content="Turn a USB thermal label printer into a Wi-Fi printer with a cheap ESP32-S3 board. Free, open source, installs from your browser.">
 <meta property="og:url" content="https://btltech1.github.io/esp32-label-printer-bridge/">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"BTL Print Bridge","applicationCategory":"UtilitiesApplication","operatingSystem":"ESP32-S3 firmware; prints from Windows, phones and web pages","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://btltech1.github.io/esp32-label-printer-bridge/","downloadUrl":"https://github.com/BTLtech1/esp32-label-printer-bridge","author":{"@type":"Organization","name":"BTL","url":"https://btlstore.com"}}</script>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3CradialGradient id='g'%3E%3Cstop offset='0' stop-color='%23ffbf1f' stop-opacity='.7'/%3E%3Cstop offset='1' stop-color='%23ffbf1f' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%2315171d'/%3E%3Ccircle cx='32' cy='32' r='24' fill='url(%23g)'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23ffbf1f'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2315171d'/%3E%3Crect x='17' y='15' width='30' height='40' rx='4' fill='%23ffbf1f'/%3E%3Crect x='23' y='24' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='32' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='40' width='11' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='8' y='9' width='48' height='10' rx='5' fill='%239aa2ae'/%3E%3Crect x='14' y='13' width='36' height='3' rx='1.5' fill='%2315171d'/%3E%3C/svg%3E">
 <meta name="theme-color" content="#15171d">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -47,7 +47,6 @@
   .top .wrap{display:flex;align-items:center;gap:16px;padding-block:14px}
   .mark{display:flex;align-items:baseline;gap:8px;text-decoration:none;font:700 22px/1 var(--f-display);letter-spacing:.02em;color:var(--ink)}
   .mark:hover{color:var(--ink)}
-  .mark-dot{width:10px;height:10px;border-radius:50%;background:var(--glow);box-shadow:0 0 0 4px var(--glow-soft);align-self:center}
   .mark-sub{font:500 14px/1 var(--f-body);color:var(--muted);letter-spacing:0}
   .top nav{margin-left:auto;font-size:15px}
   .top nav a{color:var(--muted);text-decoration:none}
@@ -143,7 +142,7 @@
 </head>
 <body>
 <header class="top"><div class="wrap">
-  <a class="mark" href="https://btlstore.com" aria-label="BTL, Bring the Light"><span class="mark-dot" aria-hidden="true"></span>BTL<span class="mark-sub">Print Bridge</span></a>
+  <a class="mark" href="https://btlstore.com" aria-label="BTL, Bring the Light">BTL<span class="mark-sub">Print Bridge</span></a>
   <nav><a href="https://github.com/BTLtech1/esp32-label-printer-bridge">Guide &amp; source</a></nav>
 </div></header>
 
