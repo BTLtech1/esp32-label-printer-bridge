@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.23.4"
+#define FIRMWARE_VERSION "1.24.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -86,11 +86,53 @@ void saveSettings() {
   prefs.end();
 }
 
+// ---------------------------------------------------------------- printer language
+// Label printers speak ZPL or TSPL, and one sent the wrong language just ignores the job (or prints
+// garbage), with no error. So the bridge remembers the language for each printer it has seen (by its USB
+// ID), knows a few printers by heart, and asks once (on its page) for any other new printer.
+struct KnownPrinter { uint16_t vid, pid; const char *lang; const char *name; };
+static const KnownPrinter KNOWN_PRINTERS[] = {
+  {0x2E3C, 0x5760, "tspl", "Phomemo PM-241"},   // tested: TSPL only
+};
+extern uint16_t usbVid, usbPid;
+extern volatile bool printerReady;
+extern bool langAsk;
+void logEvent(const String &msg);
+static String langKey() { char k[12]; snprintf(k, sizeof k, "l%04x%04x", usbVid, usbPid); return String(k); }
+static void savePrinterLang() {             // remember cfgLang for the printer plugged in now
+  saveSettings();
+  if (!printerReady || !usbVid) return;
+  prefs.begin("bridge", false); prefs.putString(langKey().c_str(), cfgLang); prefs.end();
+  langAsk = false;
+}
+void setPrinterLang(const String &l, const String &why) {   // a choice made by the person
+  if (l != "zpl" && l != "tspl") return;
+  bool changed = l != cfgLang;
+  cfgLang = l;
+  savePrinterLang();
+  if (changed) logEvent("Printer language set to " + String(l == "tspl" ? "TSPL" : "ZPL") + " (" + why + ")");
+}
+void applyPrinterLang() {                   // called from loop() after a printer connects
+  if (!printerReady || !usbVid) return;
+  String key = langKey(), saved;
+  prefs.begin("bridge", true); if (prefs.isKey(key.c_str())) saved = prefs.getString(key.c_str(), ""); prefs.end();
+  String want; String why;
+  if (saved == "zpl" || saved == "tspl") { want = saved; why = "remembered for this printer"; }
+  else for (const KnownPrinter &k : KNOWN_PRINTERS)
+    if (k.vid == usbVid && k.pid == usbPid) { want = k.lang; why = String("known printer: ") + k.name; }
+  if (!want.length()) { langAsk = true; logEvent("New printer: check its language on the bridge page (set to " + String(cfgLang == "tspl" ? "TSPL" : "ZPL") + " for now)"); return; }
+  langAsk = false;
+  if (want != cfgLang) { cfgLang = want; saveSettings(); logEvent("Printer language set to " + String(want == "tspl" ? "TSPL" : "ZPL") + " (" + why + ")"); }
+  if (!saved.length()) { prefs.begin("bridge", false); prefs.putString(key.c_str(), want); prefs.end(); }
+}
+
 // ---------------------------------------------------------------- status
 volatile bool printerReady = false;
 String printerName = "none";
 String printerModel = "";        // the printer's own name from USB, e.g. "PM-241"
 uint16_t usbVid = 0, usbPid = 0;  // of the connected printer, used to pick the Windows driver
+volatile bool langCheckPending = false;  // a printer just connected: pick its language in loop()
+bool langAsk = false;                    // the connected printer's language hasn't been confirmed yet
 uint32_t jobsPrinted = 0;
 String lastEvent = "Starting";
 String hostName;  // e.g. "btl-printer-3fa2": unique per board, so several bridges can share one network
@@ -259,7 +301,7 @@ static void openPrinter(uint8_t addr) {
   snprintf(buf, sizeof buf, "USB %04X:%04X", dd->idVendor, dd->idProduct);
   printerName = printerModel.length() ? printerModel + " (" + buf + ")" : String(buf) + (bestIsPrinter ? " (printer)" : "");
   usbVid = dd->idVendor; usbPid = dd->idProduct;
-  printerReady = true; printerTrouble = false;
+  printerReady = true; printerTrouble = false; langCheckPending = true;
   logEvent("Printer connected: " + printerName);
   { char b[LOG_CHARS]; snprintf(b, sizeof b, "USB: using interface %d (%s), endpoint 0x%02X, %s speed", bestIntf, bestIsPrinter ? "printer class" : "not printer class",
              bestEp, info.speed == USB_SPEED_HIGH ? "high" : info.speed == USB_SPEED_FULL ? "full" : "low"); logNote(b); }
@@ -1053,7 +1095,7 @@ const char TEXT_TOOL[] PROGMEM = R"HTML(<div class=card><b>Print text</b><br><sm
 <canvas id=tc style="display:block;max-width:100%;max-height:220px;margin:10px auto 0;border:1px solid #ccc;border-radius:6px;background:#fff;image-rendering:pixelated"></canvas>
 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>Copies</span><input id=tn type=number min=1 max=999 value=1 style=width:80px>
 <button id=tp type=button style="margin:0">Print text</button><small id=tm></small></div>
-<small>Prints blank or garbled? Switch ZPL/TSPL (use whichever test label worked).</small></div>
+<small>Prints blank or garbled? Switch ZPL/TSPL (use whichever test label worked). This box is the bridge's own setting, so it changes it for everything.</small></div>
 <script>(function(){
 var $=function(i){return document.getElementById(i)},K=['tw','th','to','tl','tb','tt'];
 function st(k,v){try{if(v===undefined)return localStorage.getItem('btl_'+k);localStorage.setItem('btl_'+k,v)}catch(e){return null}}
@@ -1075,7 +1117,9 @@ else{for(var j=0;j<b.length;j++)b[j]^=0xFF;var mm=function(v){return(v*25.4).toF
 job=['SIZE '+mm(parseFloat($('tw').value)||4)+' mm,'+mm(parseFloat($('th').value)||6)+' mm\r\nGAP 3 mm,0 mm\r\nCLS\r\nBITMAP 0,0,'+bpr+','+H+',0,',b,'\r\nPRINT 1,'+n+'\r\n']}
 var f=new FormData();f.append('f',new Blob(job),'label.prn');$('tm').textContent='Sending...';
 fetch('/raw',{method:'POST',body:f}).then(function(r){return r.text()}).then(function(t){$('tm').textContent=t}).catch(function(){$('tm').textContent='Could not reach the bridge.'})};
-})();</script>)HTML";
+})();</script><script>(function(){var t=document.getElementById('tl');if(!t)return;
+t.addEventListener('change',function(){fetch('/set-lang?l='+t.value.toLowerCase())});
+fetch('/settings.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){if(j.lang&&t.value!=j.lang.toUpperCase()){t.value=j.lang.toUpperCase();t.dispatchEvent(new Event('input'))}}).catch(function(){})})();</script>)HTML";
 
 // "Stamp & print labels" card. The browser opens a PDF of 4x6 labels with the free PDF.js
 // reader (loaded from cdnjs only when a file is picked), draws the item code onto each label
@@ -1599,7 +1643,7 @@ void handleSettingsJson() {
 }
 // Restoring a backup: applies whichever settings are sent. A new name takes effect after a restart.
 void handleSettingsPut() {
-  if (web.hasArg("lang") && (web.arg("lang") == "zpl" || web.arg("lang") == "tspl")) cfgLang = web.arg("lang");
+  if (web.hasArg("lang") && (web.arg("lang") == "zpl" || web.arg("lang") == "tspl") && web.arg("lang") != cfgLang) setPrinterLang(web.arg("lang"), "restored backup");
   if (web.hasArg("qurl")) { String q = web.arg("qurl"); q.trim(); if (q != cfgQueueUrl) { cfgQueueUrl = q; } }
   saveSettings();
   Preferences p; p.begin("btl", false);
@@ -1737,6 +1781,14 @@ void handleRoot() {
          "Its address never changes: <a href=\"http://" + hostName + ".local/\">" + hostName + ".local</a>. "
          "If that doesn't open on a device (some Android phones), use <a href=\"http://" + ip + "/\">" + ip + "</a>, which can change if your router restarts.</small></p>";
   }
+  if (!setupMode && langAsk && printerReady)
+    h += "<div class=card style=\"border-color:#f5a623\"><b>New printer: which language does it speak?</b><br>"
+         "<small>Label printers speak <b>ZPL</b> or <b>TSPL</b>. Sent the wrong one, they quietly print nothing. "
+         "It's set to <b>" + String(cfgLang == "tspl" ? "TSPL" : "ZPL") + "</b> for now. Print both tests, then tap the one that came out. "
+         "The bridge remembers it for this printer.</small><br>"
+         "<form method=post action=/test style=\"display:inline\"><button>Print ZPL test</button></form> "
+         "<form method=post action=/test-tspl style=\"display:inline\"><button>Print TSPL test</button></form><br>"
+         "<small>Which one printed? <a href=\"/set-lang?l=zpl&back=1\">ZPL</a> &middot; <a href=\"/set-lang?l=tspl&back=1\">TSPL</a></small></div>";
   // Firmware card right under the status, so a waiting update is the first thing you see
   if (!setupMode) { String fw = FPSTR(FW_TOOL); fw.replace("%VER%", FIRMWARE_VERSION); h += fw; }
   if (!setupMode) {
@@ -1755,7 +1807,10 @@ void handleRoot() {
          "If neither works, that's OK: add the bridge to your computer (above) and print a test page with your printer's own driver. "
          "If the printer stops printing after a test, turn it off and on.</small><br>"
          "<form method=post action=/test style=\"display:inline\"><button>Print ZPL test</button></form> "
-         "<form method=post action=/test-tspl style=\"display:inline\"><button>Print TSPL test</button></form></div>";
+         "<form method=post action=/test-tspl style=\"display:inline\"><button>Print TSPL test</button></form>"
+         "<br><small>Now using <b>" + String(cfgLang == "tspl" ? "TSPL" : "ZPL") + "</b>. Which test came out right? "
+         "<a href=\"/set-lang?l=zpl&back=1\">ZPL</a> &middot; <a href=\"/set-lang?l=tspl&back=1\">TSPL</a> "
+         "(the bridge remembers it for this printer)</small></div>";
     h += FPSTR(TEXT_TOOL);
     h += "<div class=card><b>Saved fliers</b><br><small>To save one: click <b>Save next print here</b> under the flier you want, then print the flier from your computer to this printer "
          "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
@@ -1831,7 +1886,7 @@ void handleSave() {
   cfgQueueUrl = web.arg("qurl"); cfgQueueUrl.trim();
   while (cfgQueueUrl.endsWith("/")) cfgQueueUrl.remove(cfgQueueUrl.length() - 1);
   if (web.arg("qtok").length()) cfgQueueToken = web.arg("qtok");
-  if (web.arg("lang") == "tspl" || web.arg("lang") == "zpl") cfgLang = web.arg("lang");
+  if ((web.arg("lang") == "tspl" || web.arg("lang") == "zpl") && web.arg("lang") != cfgLang) setPrinterLang(web.arg("lang"), "Settings");
   cfgOffNotice = web.hasArg("offnote");
   String nh = web.arg("host"); nh.trim(); nh.toLowerCase(); if (nh.endsWith(".local")) nh.remove(nh.length() - 6);
   if (nh.length() && nh != hostName && validHost(nh)) { setHostPref(nh); logEvent("Board name changed to " + nh); hostName = nh; }
@@ -1869,6 +1924,16 @@ void handleTestTspl() {
   logEvent(ok ? "Printed TSPL test label" : "TSPL test FAILED (printer not ready)");
   web.sendHeader("Location", "/");
   web.send(303);
+}
+
+// The Print text card's language box and the "which one printed?" buttons. back=1 returns to the page.
+void handleSetLang() {
+  String l = web.arg("l"); l.toLowerCase();
+  if (l != "zpl" && l != "tspl") { web.send(400, "text/plain", "zpl or tspl"); return; }
+  setPrinterLang(l, web.hasArg("back") ? "the test label that printed" : "the Print text card");
+  langAsk = false;
+  if (web.hasArg("back")) { web.sendHeader("Location", "/"); web.send(303); }
+  else web.send(200, "text/plain", "ok");
 }
 
 void handleTest() {
@@ -2204,6 +2269,7 @@ void setup() {
   web.on("/save", HTTP_POST, handleSave);
   web.on("/test", HTTP_POST, handleTest);
   web.on("/test-tspl", HTTP_POST, handleTestTspl);
+  web.on("/set-lang", handleSetLang);
   web.on("/flier", HTTP_POST, handleFlier);
   web.on("/buttons", HTTP_POST, handleButtons);
   web.on("/raw", HTTP_POST, handleRawDone, handleRawUpload);
@@ -2220,6 +2286,7 @@ void loop() {
   if (restartSoon && millis() > restartAt) { serviceLogFile(true); ESP.restart(); }
   if (setupMode) { dns.processNextRequest(); serviceSetupRetry(); }
   at("answering the page"); web.handleClient();
+  if (langCheckPending) { langCheckPending = false; applyPrinterLang(); }
   updateLed();
   if (!setupMode) {
     at("taking a print from the computer"); serviceRawPrinting();
