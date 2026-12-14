@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.23.1"
+#define FIRMWARE_VERSION "1.23.2"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1742,7 +1742,7 @@ void handleRoot() {
   if (!setupMode) {
     String ip = WiFi.localIP().toString();
     String cmd = "irm http://" + ip + "/windows.ps1 | iex";
-    h += "<div class=card><b>Add to a Windows PC</b> <small>(about 1 minute)</small><ol style=\"padding-left:20px;margin:8px 0\">"
+    h += "<div class=card><b>Set up your PC to print to this label printer over Wi-Fi</b> <small>(one time, about 1 minute)</small><ol style=\"padding-left:20px;margin:8px 0\">"
          "<li>Right-click the <b>Start</b> button &rarr; <b>Terminal (Admin)</b> and click Yes.</li>"
          "<li>Copy this line, paste it into that window, and press Enter:<br>"
          "<input id=cmd readonly value=\"" + cmd + "\" onclick=\"this.select()\" style=\"font-family:monospace;margin-top:6px\">"
