@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.24.0"
+#define FIRMWARE_VERSION "1.24.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1803,6 +1803,7 @@ void handleRoot() {
          "<small>Your printer's driver must be installed first (plug the printer into the PC by USB once, or use the maker's installer).<br>"
          "Mac: System Settings &rarr; Printers &amp; Scanners &rarr; Add Printer &rarr; IP. Address <code>" + ip +
          "</code>, protocol <b>HP Jetdirect &ndash; Socket</b>, then choose your printer's driver.</small></div>";
+    if (!(langAsk && printerReady))   // the orange "new printer" card at the top already has these buttons
     h += "<div class=card><b>Test print</b><br><small>Label printers speak different languages. Try ZPL first; if nothing comes out or it prints gibberish, try TSPL. "
          "If neither works, that's OK: add the bridge to your computer (above) and print a test page with your printer's own driver. "
          "If the printer stops printing after a test, turn it off and on.</small><br>"
