@@ -35,7 +35,7 @@
 #include "config.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.24.1"
+#define FIRMWARE_VERSION "1.25.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -133,6 +133,7 @@ String printerModel = "";        // the printer's own name from USB, e.g. "PM-24
 uint16_t usbVid = 0, usbPid = 0;  // of the connected printer, used to pick the Windows driver
 volatile bool langCheckPending = false;  // a printer just connected: pick its language in loop()
 bool langAsk = false;                    // the connected printer's language hasn't been confirmed yet
+bool shareAsk = false;                   // offer to share the printer's language (once per printer) after it was confirmed
 uint32_t jobsPrinted = 0;
 String lastEvent = "Starting";
 String hostName;  // e.g. "btl-printer-3fa2": unique per board, so several bridges can share one network
@@ -301,7 +302,7 @@ static void openPrinter(uint8_t addr) {
   snprintf(buf, sizeof buf, "USB %04X:%04X", dd->idVendor, dd->idProduct);
   printerName = printerModel.length() ? printerModel + " (" + buf + ")" : String(buf) + (bestIsPrinter ? " (printer)" : "");
   usbVid = dd->idVendor; usbPid = dd->idProduct;
-  printerReady = true; printerTrouble = false; langCheckPending = true;
+  printerReady = true; printerTrouble = false; langCheckPending = true; shareAsk = false;
   logEvent("Printer connected: " + printerName);
   { char b[LOG_CHARS]; snprintf(b, sizeof b, "USB: using interface %d (%s), endpoint 0x%02X, %s speed", bestIntf, bestIsPrinter ? "printer class" : "not printer class",
              bestEp, info.speed == USB_SPEED_HIGH ? "high" : info.speed == USB_SPEED_FULL ? "full" : "low"); logNote(b); }
@@ -1519,6 +1520,8 @@ static String jsonEsc(const String &s) {
   for (size_t i = 0; i < s.length(); i++) { char c = s[i]; if (c == '"' || c == '\\') { o += '\\'; o += c; } else if ((uint8_t)c >= 0x20) o += c; }
   return o;
 }
+// A JavaScript string literal that is safe inside a <script> tag
+static String jsStr(const String &s) { String o = "\"" + jsonEsc(s) + "\""; o.replace("<", "\\u003c"); return o; }
 
 // Which fliers this board holds. Readable from another board's page, so it can check before sending.
 void handleFliersJson() {
@@ -1789,6 +1792,25 @@ void handleRoot() {
          "<form method=post action=/test style=\"display:inline\"><button>Print ZPL test</button></form> "
          "<form method=post action=/test-tspl style=\"display:inline\"><button>Print TSPL test</button></form><br>"
          "<small>Which one printed? <a href=\"/set-lang?l=zpl&back=1\">ZPL</a> &middot; <a href=\"/set-lang?l=tspl&back=1\">TSPL</a></small></div>";
+  if (!setupMode && shareAsk && printerReady && !langAsk) {
+    char ids[12]; snprintf(ids, sizeof ids, "%04x:%04x", usbVid, usbPid);
+    String lang = cfgLang == "tspl" ? "TSPL" : "ZPL";
+    String who = printerModel.length() ? htmlEsc(printerModel) : String("this printer");
+    // Hidden until the install site says where reports go (version.json "reports"), so nothing shows before that's set up
+    h += "<div class=card id=share style=\"display:none;border-color:#4caf50\"><b>Thanks! Help others with " + who + "?</b><br>"
+         "<small>Share that it speaks <b>" + lang + "</b>, so other people's bridges set it up by themselves. "
+         "This sends only the printer's name, its USB ID (" + String(ids) + "), the language and this bridge's version. "
+         "No account, nothing about you or your labels.</small><br>"
+         "<button type=button id=shareb>Share</button> <a href=\"/share-done?s=0\">No thanks</a> <small id=sharem></small></div>"
+         "<script>(function(){var R='',d={vid:'" + String(ids).substring(0, 4) + "',pid:'" + String(ids).substring(5) + "',lang:'" + cfgLang +
+         "',name:" + jsStr(printerModel) + ",fw:'" FIRMWARE_VERSION "'};"
+         "fetch('https://btltech1.github.io/esp32-label-printer-bridge/version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){"
+         "if(!j.reports)return;R=j.reports.replace(/\\/$/,'');document.getElementById('share').style.display=''}).catch(function(){});"
+         "document.getElementById('shareb').onclick=function(){var m=document.getElementById('sharem');this.disabled=true;m.textContent='Sending...';"
+         "fetch(R+'/report',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(d)}).then(function(r){if(!r.ok)throw r.status;"
+         "m.textContent='Sent, thank you!';setTimeout(function(){location='/share-done?s=1'},1500)}).catch(function(){m.textContent='Couldn\\'t send it (no internet?). Try again later.';"
+         "document.getElementById('shareb').disabled=false})}})()</script>";
+  }
   // Firmware card right under the status, so a waiting update is the first thing you see
   if (!setupMode) { String fw = FPSTR(FW_TOOL); fw.replace("%VER%", FIRMWARE_VERSION); h += fw; }
   if (!setupMode) {
@@ -1928,11 +1950,24 @@ void handleTestTspl() {
 }
 
 // The Print text card's language box and the "which one printed?" buttons. back=1 returns to the page.
+String shareKey() { char k[12]; snprintf(k, sizeof k, "s%04x%04x", usbVid, usbPid); return String(k); }
+
+// The person answered the "help others" card (shared or not): don't ask again for this printer
+void handleShareDone() {
+  if (printerReady && usbVid) { prefs.begin("bridge", false); prefs.putString(shareKey().c_str(), web.arg("s") == "1" ? "y" : "n"); prefs.end(); }
+  if (web.arg("s") == "1") logEvent("Shared this printer's language to help others (" + printerModel + ", " + String(cfgLang == "tspl" ? "TSPL" : "ZPL") + ")");
+  shareAsk = false;
+  web.sendHeader("Location", "/"); web.send(303);
+}
+
 void handleSetLang() {
   String l = web.arg("l"); l.toLowerCase();
   if (l != "zpl" && l != "tspl") { web.send(400, "text/plain", "zpl or tspl"); return; }
   setPrinterLang(l, web.hasArg("back") ? "the test label that printed" : "the Print text card");
   langAsk = false;
+  if (web.hasArg("back") && printerReady && usbVid) {   // confirmed from a test label: offer to share it, once per printer
+    prefs.begin("bridge", true); shareAsk = !prefs.isKey(shareKey().c_str()); prefs.end();
+  }
   if (web.hasArg("back")) { web.sendHeader("Location", "/"); web.send(303); }
   else web.send(200, "text/plain", "ok");
 }
@@ -2271,6 +2306,7 @@ void setup() {
   web.on("/test", HTTP_POST, handleTest);
   web.on("/test-tspl", HTTP_POST, handleTestTspl);
   web.on("/set-lang", handleSetLang);
+  web.on("/share-done", handleShareDone);
   web.on("/flier", HTTP_POST, handleFlier);
   web.on("/buttons", HTTP_POST, handleButtons);
   web.on("/raw", HTTP_POST, handleRawDone, handleRawUpload);

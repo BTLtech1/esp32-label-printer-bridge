@@ -201,7 +201,7 @@ No soldering? A conductive pen line across the pads also works. Or use a small *
 
 So far, the printer with a USB-C port needed 5 V and the ones with a square USB-B port didn't. That's only three printers, so try yours without the bridge first.
 
-Tried it with another printer? Please add it to this table.
+Tried it with another printer? Please add it to this table. Or just tap **Share** on the bridge page after you pick which test label came out: it sends the printer's name, USB ID and language (no account), and printers that several people agree on are added to the bridge's built-in list. See [reports/](reports/).
 
 ## Credits
 

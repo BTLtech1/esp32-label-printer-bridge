@@ -53,7 +53,9 @@ jobs:
           cp web/index.html site/index.html
           cp web/windows.txt site/windows.txt
           FW=$(grep -oP '^#define FIRMWARE_VERSION "\K[^"]+' btl-printer/btl-printer.ino | head -1)
-          echo "{\"version\":\"$FW\"}" > site/version.json
+          # "reports": where the bridge page's "Share" button sends printer languages (reports/url.txt; empty = card hidden)
+          REPORTS=$(tr -d ' \r\n"' < reports/url.txt 2>/dev/null || true)
+          echo "{\"version\":\"$FW\",\"reports\":\"$REPORTS\"}" > site/version.json
           cat site/version.json
           VERSION="$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
           sed "s/__VERSION__/${VERSION}/" web/manifest.json > site/manifest.json

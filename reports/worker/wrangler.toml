@@ -1,0 +1,7 @@
+name = "btl-printer-reports"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# The KV store for the tallies. Cloudflare's Deploy button makes it for you.
+[[kv_namespaces]]
+binding = "REPORTS"

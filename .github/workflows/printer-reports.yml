@@ -1,0 +1,55 @@
+name: Add reported printers
+
+# Once a week, read the printer reports (see reports/) and propose adding printers that several people
+# agree on to the bridge's known list. Nothing changes until the owner merges the pull request.
+on:
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  propose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch reports
+        id: fetch
+        run: |
+          URL=$(tr -d ' \r\n' < reports/url.txt)
+          if [ -z "$URL" ]; then echo "No reports address set in reports/url.txt yet; nothing to do."; exit 0; fi
+          curl -fsS --max-time 30 "${URL%/}/printers.json" -o printers.json
+          python3 reports/add-printers.py printers.json btl-printer/btl-printer.ino > summary.md
+          cat summary.md
+          echo "changed=$(cat reports-changed.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Open a pull request
+        if: steps.fetch.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH=reported-printers-$(date -u +%Y-%m-%d)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -am "Add printers reported by bridge owners"
+          git push -f origin "$BRANCH"
+          # Creating pull requests from Actions is off by default in repo settings; fall back to an issue with a link.
+          gh pr create --title "Add reported printers ($(date -u +%Y-%m-%d))" --body-file summary.md --base main --head "$BRANCH" \
+            || gh issue create --title "Reported printers ready to add ($(date -u +%Y-%m-%d))" \
+                 --body "$(cat summary.md; echo; echo "Review and open a pull request: https://github.com/${{ github.repository }}/compare/main...$BRANCH")"
+
+      - name: Flag disagreements
+        if: steps.fetch.outputs.changed == 'conflicts'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="Printer reports disagree with the known list"
+          if ! gh issue list --state open --search "$TITLE in:title" --json number -q '.[0].number' | grep -q .; then
+            gh issue create --title "$TITLE" --body-file summary.md
+          fi
