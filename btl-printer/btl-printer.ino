@@ -28,6 +28,7 @@
 #include "hal/wdt_hal.h"
 #include "soc/rtc.h"
 #include "usb/usb_host.h"
+#include <esp_now.h>
 #include "png_label.h"
 #if __has_include("esp32s3/rom/miniz.h")
 #include "esp32s3/rom/miniz.h"   // the chip's built-in inflate (tinfl), used to decode PNG labels
@@ -715,10 +716,13 @@ void serviceButtons() {
 }
 
 extern bool setupMode;
+extern bool earListening, earSeen, earPaired;   // voice labels: the ear board's BOOT is held / it has talked / it's paired
+bool earActive();
 void updateLed() {
   const uint8_t L = LED_BRIGHTNESS;
   if (millis() < blinkUntil) ledSet(L, L, L);                      // white flash: a button click was counted
   else if (millis() < redUntil) ledSet(L, 0, 0);                   // red flash: that flier slot is empty
+  else if (earListening) ledSet(L, L, L);                          // white: the ear board is listening
   else if (booting) ledSet(0, L / 2, L / 2);                       // cyan: starting up
   else if (setupMode) ledSet(L / 2, 0, L);                         // purple: setup mode
   else if (!printerReady || printerTrouble) ledSet(L, 0, 0);       // red: no printer, or it stopped responding
@@ -1859,6 +1863,9 @@ void handleRoot() {
          "<br><small>Now using <b>" + String(cfgLang == "tspl" ? "TSPL" : "ZPL") + "</b>. Which test came out right? "
          "<a href=\"/set-lang?l=zpl&back=1\">ZPL</a> &middot; <a href=\"/set-lang?l=tspl&back=1\">TSPL</a> "
          "(the bridge remembers it for this printer)</small></div>";
+    if (earPaired || earSeen)
+      h += "<div class=card><b>Voice labels</b> <small>" + String(earListening ? "listening..." : earActive() ? "ear board connected" : "ear board paired") +
+           ". Hold its BOOT, say the label, let go. <a href=/voice>Voice page</a></small></div>";
     h += FPSTR(TEXT_TOOL);
     h += "<div class=card><b>Saved fliers</b><br><small>To save one: click <b>Save next print here</b> under the flier you want, then print the flier from your computer to this printer "
          "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
@@ -2228,6 +2235,21 @@ void serviceSetupRetry() {
   if (!setupFromFail) return;
   if (WiFi.softAPgetStationNum() > 0) { setupSince = millis(); return; }
   uint32_t off = offCarry + millis();
+  // Away from home with the ear board (voice labels): it's in use, so don't restart (that would drop labels)
+  // or print the offline notice. It still looks for the home Wi-Fi every 5 minutes (a 2-second scan),
+  // and goes back to it once it's in range.
+  if (earActive()) {
+    setupSince = millis();
+    static uint32_t scanAt = 0;
+    int n = WiFi.scanComplete();
+    if (n >= 0) {
+      bool home = false;
+      for (int i = 0; i < n; i++) if (WiFi.SSID(i) == cfgSsid) home = true;
+      WiFi.scanDelete();
+      if (home) restartToRecover("Home Wi-Fi is in range again: restarting to join it", off);
+    } else if (n == WIFI_SCAN_FAILED && millis() - scanAt > 5 * 60000UL) { scanAt = millis(); WiFi.scanNetworks(true); }
+    return;
+  }
   if (!offNoticed && cfgOffNotice && cfgQueueUrl.length() && off >= 2 * HOUR_MS && printerReady) { offNoticed = true; printOfflineNotice(off, false); }
   if (millis() - setupSince > 3 * 60000UL) restartToRecover("Couldn't join the saved Wi-Fi: restarting to try again", off);
 }
@@ -2271,6 +2293,231 @@ void serviceHealth() {
   }
 }
 
+// ---------------------------------------------------------------- voice labels (ear board)
+// The ear board is a second ESP32-S3 with a microphone that turns speech into text by itself (BTL ear
+// firmware). Hold its BOOT button, say the label, let go: the words arrive here and print as a label.
+// It talks to this bridge over the air (ESP-NOW: board to board, no router or password), or over a wire
+// (its TX, GPIO 17, to this board's GPIO 18, plus GND to GND). Lines: "BTLL" = listening, "BTLV <text>" =
+// what it heard, "BTLE <text>" = its status. Over the air it calls "BTLH" on each Wi-Fi channel until a
+// bridge answers "BTLA". A bridge only pairs while "Pair" was pressed on its voice page in the last
+// 5 minutes, then listens to that one ear board only, so a stranger's board can't print labels here.
+String voiceText, voiceNote, voiceBy;
+uint32_t voiceSeq = 0;
+bool voicePrinted = false, cfgVoicePrint = true;
+float cfgVoiceW = 1.0f, cfgVoiceH = 1.0f;   // label size for voice labels, in inches
+
+// Fits the words onto the voice label size as big as they go, centred, in the built-in 5x7 font scaled
+// up, and sends it in the printer's language (same size rounding as the Print text card).
+static bool printVoiceLabel(String t) {
+  t.toUpperCase();
+  String words[40]; int nw = 0;
+  for (int a = 0; a < (int)t.length() && nw < 40; ) {
+    while (a < (int)t.length() && t[a] == ' ') a++;
+    int b = t.indexOf(' ', a); if (b < 0) b = t.length();
+    if (b > a) words[nw++] = t.substring(a, b);
+    a = b + 1;
+  }
+  if (!nw) return false;
+  const int DPI = 203;
+  int W = ((int)lroundf(cfgVoiceW * DPI) + 7) / 8 * 8, H = (int)lroundf(cfgVoiceH * DPI), RB = W / 8;
+  if (W < 64 || H < 64 || W > 832 || H > 2436) return false;
+  int margin = max(8, min(W, H) / 16);
+  String lines[24]; int nl = 0, best = 0;
+  // Words stay whole if any size fits that way; only very long words get split across lines.
+  for (int pass = 0; pass < 2 && !best; pass++) {
+    for (int sc = 40; sc >= 1; sc--) {
+      int per = (W - 2 * margin + sc) / (6 * sc); if (per < 1) continue;
+      nl = 0; String cur = ""; bool ok = true;
+      for (int i = 0; i < nw && ok; i++) {
+        String w = words[i];
+        if ((int)w.length() > per) {
+          if (!pass) { ok = false; break; }
+          if (cur.length()) { lines[nl++] = cur; cur = ""; }
+          while ((int)w.length() > per && nl < 23) { lines[nl++] = w.substring(0, per); w = w.substring(per); }
+        }
+        if (!cur.length()) cur = w; else if ((int)(cur.length() + 1 + w.length()) <= per) cur += " " + w; else { lines[nl++] = cur; cur = w; }
+        if (nl >= 23) ok = false;
+      }
+      if (ok && cur.length()) lines[nl++] = cur;
+      if (ok && nl * 10 * sc - 3 * sc <= H - 2 * margin) { best = sc; break; }
+    }
+  }
+  if (!best) return false;
+  uint8_t *bm = (uint8_t *)ps_calloc(RB * H, 1);
+  if (!bm) return false;
+  int sc = best, lh = 10 * sc, top = (H - (nl * lh - 3 * sc)) / 2;
+  for (int i = 0; i < nl; i++) {
+    int w = lines[i].length() * 6 * sc - sc;
+    drawText(bm, RB, W, H, (W - w) / 2, top + i * lh, lines[i], sc);
+  }
+  static char buf[2048]; size_t n = 0; bool ok = true;
+  auto flush = [&]() { if (ok && n) ok = printerWrite((const uint8_t *)buf, n); n = 0; return ok; };
+  auto put = [&](const char *p, size_t l) { while (l && ok) { size_t k = min(l, sizeof buf - n); memcpy(buf + n, p, k); n += k; p += k; l -= k; if (n == sizeof buf) flush(); } };
+  auto puts_ = [&](const String &x) { put(x.c_str(), x.length()); };
+  auto blank = [&](int y0, int rows) { for (int i = y0 * RB, e = (y0 + rows) * RB; i < e; i++) if (bm[i]) return false; return true; };
+  const int BAND = 32;
+  lastBegin();
+  if (cfgLang == "tspl") {
+    char hdr[96]; snprintf(hdr, sizeof hdr, "SIZE %.1f mm,%.1f mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 0\r\nCLS\r\n", W * 25.4f / DPI, H * 25.4f / DPI);
+    puts_(hdr);
+    for (int y0 = 0; y0 < H && ok; y0 += BAND) {
+      int rows = min(BAND, H - y0); if (blank(y0, rows)) continue;
+      puts_("BITMAP 0," + String(y0) + "," + String(RB) + "," + String(rows) + ",0,");
+      for (int i = y0 * RB, e = (y0 + rows) * RB; i < e; i++) { char c = (char)(~bm[i]); put(&c, 1); }   // TSPL: 0 = black
+      puts_("\r\n"); flush(); delay(15);
+    }
+    puts_("PRINT 1,1\r\n"); flush();
+  } else {
+    puts_("^XA^SZ2^JMA^MCY^PMN^PW" + String(W) + "^MNW^LL" + String(H) + "~JSN^JZY^LH0,0^LRN^XZ");
+    puts_("^XA^PW" + String(W) + "^LL" + String(H) + "^LH0,0");
+    static const char HX[] = "0123456789ABCDEF";
+    for (int y0 = 0; y0 < H && ok; y0 += BAND) {
+      int rows = min(BAND, H - y0), bytes = rows * RB; if (blank(y0, rows)) continue;
+      puts_("^FO0," + String(y0) + "^GFA," + String(bytes) + "," + String(bytes) + "," + String(RB) + ",");
+      for (int i = y0 * RB, e = (y0 + rows) * RB; i < e; i++) { char h2[2] = {HX[bm[i] >> 4], HX[bm[i] & 15]}; put(h2, 2); }
+      puts_("^FS"); flush(); delay(15);
+    }
+    puts_("^XZ"); flush();
+  }
+  lastEnd(ok);
+  free(bm);
+  if (ok) jobsPrinted++;
+  return ok;
+}
+
+// Shows, logs and (if printing is on) prints what the ear board heard.
+void voiceDeliver(String t) {
+  t.trim();
+  voiceText = t; voiceNote = ""; voicePrinted = false;
+  if (!t.length()) voiceNote = "Didn't hear any words. Talk a bit louder or closer to the mic.";
+  else if (!cfgVoicePrint) voiceNote = "Printing is off on the voice page.";
+  else if (!printerReady) voiceNote = "Heard it, but no printer is connected.";
+  else { voicePrinted = printVoiceLabel(t); if (!voicePrinted) voiceNote = "The printer didn't take the label."; }
+  voiceSeq++;
+  logEvent("Voice: heard \"" + t + "\"" + (voicePrinted ? ", printed" : ""));
+}
+
+bool earListening = false, earSeen = false;
+uint32_t earAt = 0;
+uint32_t earHeardAt = 0;     // last message from the paired ear over the air (it checks in every 30 s while awake)
+String earStatus;            // its last status line ("ready", "dozing", ...)
+// "In use" for 30 minutes after the ear was last heard (it dozes after 5 idle minutes and stops checking in)
+bool earActive() { return earHeardAt && millis() - earHeardAt < 30 * 60000UL; }
+static void earHandle(const String &l, const char *how) {
+  if (!earSeen) { earSeen = true; logEvent(String("Ear board connected (") + how + ")"); }
+  if (l.startsWith("BTLL")) { earListening = true; earAt = millis(); }
+  else if (l.startsWith("BTLV")) { earListening = false; voiceBy = how; String t = l.substring(4); voiceDeliver(t); }
+  else if (l.startsWith("BTLE")) { earStatus = l.substring(4); earStatus.trim(); if (earStatus.length() > 80) earStatus = earStatus.substring(0, 80); logEvent("Ear board: " + earStatus); }
+}
+
+struct EarMsg { uint8_t mac[6]; uint8_t len; char d[251]; };
+static QueueHandle_t earQ = nullptr;
+static uint8_t earMac[6]; bool earPaired = false; static uint32_t earStrangerLog = 0, earPairUntil = 0;
+static String earLine;
+String earMacText() { char b[20]; snprintf(b, sizeof b, "%02X:%02X:%02X:%02X:%02X:%02X", earMac[0], earMac[1], earMac[2], earMac[3], earMac[4], earMac[5]); return earPaired ? String(b) : String(""); }
+static void onEarNow(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+  if (!earQ || len < 4 || memcmp(data, "BTL", 3)) return;
+  EarMsg m; memcpy(m.mac, info->src_addr, 6); m.len = len > 250 ? 250 : len; memcpy(m.d, data, m.len); m.d[m.len] = 0;
+  xQueueSend(earQ, &m, 0);
+}
+void startEarLink() {
+  Serial1.begin(115200, SERIAL_8N1, EAR_RX_PIN, -1);   // the wired ear board's text
+  Preferences p; p.begin("bridge", true); earPaired = p.getBytes("earmac", earMac, 6) == 6;
+  cfgVoicePrint = p.getBool("vprint", true); cfgVoiceW = p.getFloat("vw", 1.0f); cfgVoiceH = p.getFloat("vh", 1.0f); p.end();
+  if (esp_now_init() != ESP_OK) { logNote("Voice: the over-the-air ear link didn't start"); return; }
+  earQ = xQueueCreate(8, sizeof(EarMsg));
+  esp_now_register_recv_cb(onEarNow);
+  if (earPaired) logNote(("Voice: listening for the ear board " + earMacText()).c_str());
+}
+void forgetEar() {
+  if (earPaired && esp_now_is_peer_exist(earMac)) esp_now_del_peer(earMac);
+  earPaired = false; earSeen = false; earHeardAt = 0; earStatus = "";
+  Preferences p; p.begin("bridge", false); p.remove("earmac"); p.end();
+  logEvent("Voice: ear board forgotten");
+}
+static void earNowService() {
+  EarMsg m;
+  while (earQ && xQueueReceive(earQ, &m, 0) == pdTRUE) {
+    if (!earPaired && !memcmp(m.d, "BTLH", 4) && earPairUntil && millis() < earPairUntil) {
+      memcpy(earMac, m.mac, 6); earPaired = true; earPairUntil = 0;
+      Preferences p; p.begin("bridge", false); p.putBytes("earmac", earMac, 6); p.end();
+      logEvent("Voice: paired with the ear board " + earMacText());
+    }
+    if (!earPaired || memcmp(m.mac, earMac, 6)) {
+      if (earPaired && millis() - earStrangerLog > 600000) { earStrangerLog = millis(); logEvent("Voice: ignored another ear board (this bridge is paired with " + earMacText() + ")"); }
+      continue;
+    }
+    earHeardAt = millis();
+    if (!memcmp(m.d, "BTLH", 4)) {
+      // Answer on the radio that's up: the home Wi-Fi one, or the hotspot one when it's away from home (setup mode)
+      wifi_interface_t ifx = (WiFi.getMode() & WIFI_MODE_STA) && !setupMode ? WIFI_IF_STA : WIFI_IF_AP;
+      esp_now_peer_info_t cur = {};
+      if (esp_now_get_peer(earMac, &cur) == ESP_OK && cur.ifidx != ifx) esp_now_del_peer(earMac);
+      if (!esp_now_is_peer_exist(earMac)) {
+        esp_now_peer_info_t pi = {}; memcpy(pi.peer_addr, earMac, 6); pi.channel = 0; pi.ifidx = ifx; pi.encrypt = false;
+        esp_now_add_peer(&pi);
+      }
+      esp_now_send(earMac, (const uint8_t *)"BTLA", 4);
+      continue;
+    }
+    earHandle(String(m.d), "over the air");
+  }
+}
+void serviceEar() {
+  if (earListening && millis() - earAt > 30000) earListening = false;
+  if (earPairUntil && millis() > earPairUntil) { earPairUntil = 0; if (!earPaired) logEvent("Voice: no ear board called while pairing was on"); }
+  earNowService();
+  while (Serial1.available()) {
+    char c = (char)Serial1.read();
+    if (c == '\r') continue;
+    if (c != '\n') { if (earLine.length() < 600) earLine += c; continue; }
+    String l = earLine; earLine = "";
+    if (l.startsWith("BTL")) earHandle(l, "by wire");
+  }
+}
+
+void handleVoiceJson() {
+  String j = "{\"seq\":" + String(voiceSeq) + ",\"text\":\"" + jsonEsc(voiceText) + "\",\"note\":\"" + jsonEsc(voiceNote) + "\",\"printed\":" + (voicePrinted ? "true" : "false") +
+             ",\"listening\":" + (earListening ? "true" : "false") + ",\"ear\":" + (earSeen ? "true" : "false") + ",\"by\":\"" + jsonEsc(voiceBy) + "\"" +
+             ",\"print\":" + (cfgVoicePrint ? "true" : "false") + ",\"w\":" + String(cfgVoiceW, 2) + ",\"h\":" + String(cfgVoiceH, 2) + ",\"printer\":" + (printerReady ? "true" : "false") +
+             ",\"earmac\":\"" + earMacText() + "\",\"pairing\":" + String(earPairUntil > millis() ? (earPairUntil - millis()) / 1000 : 0) +
+             ",\"status\":\"" + jsonEsc(earStatus) + "\",\"heard\":" + String(earHeardAt ? (millis() - earHeardAt) / 1000 : -1) + "}";
+  web.send(200, "application/json", j);
+}
+void handleVoiceSet() {
+  Preferences p; p.begin("bridge", false);
+  if (web.hasArg("print")) { cfgVoicePrint = web.arg("print") == "1"; p.putBool("vprint", cfgVoicePrint); }
+  if (web.hasArg("w")) { float v = web.arg("w").toFloat(); if (v >= 0.4f && v <= 4.1f) { cfgVoiceW = v; p.putFloat("vw", v); } }
+  if (web.hasArg("h")) { float v = web.arg("h").toFloat(); if (v >= 0.4f && v <= 12.0f) { cfgVoiceH = v; p.putFloat("vh", v); } }
+  p.end();
+  if (web.hasArg("forgetear")) forgetEar();
+  if (web.hasArg("pair") && !earPaired) { earPairUntil = millis() + 5 * 60000UL; logEvent("Voice: pairing on for 5 minutes: switch the ear board on"); }
+  web.send(200, "text/plain", "ok");
+}
+
+const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <small>(needs an ear board: see <a href="https://github.com/BTLtech1/esp32-label-printer-bridge#voice-labels-optional" target=_blank>how to make one</a>)</small><br>
+<small>Hold the ear board's <b>BOOT</b> button, say the label, let go. What it heard shows here, and it prints at the label size below.</small>
+<div style="margin-top:12px">Ear board: <span id=em>checking...</span> <button id=emp type=button style="display:none">Pair</button> <button id=emf type=button style="display:none">Forget</button><br><small id=es></small></div>
+<label style="display:block;margin-top:12px"><input type=checkbox id=vp> Print what it hears</label>
+<div style="margin-top:10px">Label <input id=vw type=number step=0.25 min=0.5 max=4 style="width:70px"> &times; <input id=vh type=number step=0.25 min=0.5 max=12 style="width:70px"> in <small id=vs></small></div>
+<div id=vo style="margin-top:12px;font-size:15px"></div></div>
+<script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true;
+$('vp').onchange=function(){fetch('/voice-set?print='+(this.checked?1:0))};
+function sz(){fetch('/voice-set?w='+$('vw').value+'&h='+$('vh').value).then(function(){$('vs').textContent='saved'})}
+$('vw').onchange=sz;$('vh').onchange=sz;
+$('emp').onclick=function(){fetch('/voice-set?pair=1')};
+$('emf').onclick=function(){if(confirm('Forget this ear board? You can pair it (or another one) again after.'))fetch('/voice-set?forgetear=1')};
+function row(j){var d=document.createElement('div');d.style.cssText='padding:6px 0;border-top:1px solid #444';
+var b=document.createElement('b');b.textContent=j.text?'"'+j.text+'"':'(nothing)';d.append(b);
+var s=document.createElement('small');s.textContent=(j.by?' ('+j.by+')':'')+(j.printed?', printed.':'.')+(j.note?' '+j.note:'');d.append(s);return d}
+function tick(){fetch('/voice.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+if(first){first=false;$('vp').checked=j.print;$('vw').value=j.w;$('vh').value=j.h;last=j.seq}
+$('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+' ('+j.earmac+')':j.pairing>0?'pairing: make sure the ear board is switched on ('+j.pairing+' s left)':'not paired';
+$('emp').style.display=j.earmac||j.pairing>0?'none':'';$('emf').style.display=j.earmac?'':'none';
+$('es').textContent=(j.status?'Last from the ear board: '+j.status+'. ':'')+(j.printer?'':'No printer connected.');
+if(j.seq!=last){last=j.seq;$('vo').prepend(row(j))}}).catch(function(){}).then(function(){setTimeout(tick,1000)})}tick()})()</script>
+)HTML";
+
 void setup() {
   Serial.begin(115200);
   improv.begin("BTL Print Bridge", FIRMWARE_VERSION, "ESP32-S3", "BTL Print Bridge", improvConnect);
@@ -2310,6 +2557,7 @@ void setup() {
   xTaskCreatePinnedToCore(usbClientTask, "usbclient", 6144, nullptr, 5, nullptr, 0);
   startWifi();
   booting = false;
+  startEarLink();   // voice labels; also in setup mode: away from home the bridge's hotspot carries the ear's labels
   web.on("/", handleRoot);
   web.on("/status", handleStatus);
   web.on("/log", handleLog);
@@ -2332,6 +2580,9 @@ void setup() {
   web.on("/test", HTTP_POST, handleTest);
   web.on("/test-tspl", HTTP_POST, handleTestTspl);
   web.on("/set-lang", handleSetLang);
+  web.on("/voice", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Voice labels (" + hostName + ")</title>"); h += "<p><a href=/>&larr; Back to the bridge</a></p>"; h += FPSTR(VOICE_PAGE); web.send(200, "text/html", h); });
+  web.on("/voice.json", handleVoiceJson);
+  web.on("/voice-set", handleVoiceSet);
   web.on("/share-done", handleShareDone);
   web.on("/flier", HTTP_POST, handleFlier);
   web.on("/buttons", HTTP_POST, handleButtons);
@@ -2348,6 +2599,7 @@ void loop() {
   improv.handle();
   if (restartSoon && millis() > restartAt) { serviceLogFile(true); ESP.restart(); }
   if (setupMode) { dns.processNextRequest(); serviceSetupRetry(); }
+  at("reading the ear board"); serviceEar();
   at("answering the page"); web.handleClient();
   if (langCheckPending) { langCheckPending = false; applyPrinterLang(); }
   updateLed();

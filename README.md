@@ -120,6 +120,24 @@ Your computers' printers, bookmarks and shortcuts point at a board by its name (
 - **The old board still works:** set the new board up on your Wi-Fi and update both to firmware 1.20 or newer. Open the **old** board's page, pick the new board under **Copy or back up fliers**, and click **Move everything to that board**. The new board gets all the fliers, the settings (printer language, order queue, buttons) and the old board's name, and restarts as that name. The old board stops taking orders and renames itself (`…-old`). Move the printer's USB cable to the new board. Then restart each Windows PC once (or restart its **Print Spooler** service): Windows remembers the old board's address until then, so prints get stuck in the queue.
 - **The old board is broken:** turn it off. On the new board's page, under **Settings**, type the old board's name into **This board's name** and click **Save and restart**. You'll find the old name in Windows under Printers & scanners → your printer → Printer properties → Ports. If you have a backup file from the old board, **Restore backup** on the new board puts back the fliers and settings, and offers to take the old board's name for you. Then type the queue token again under Settings (backups never contain it).
 
+## Voice labels (optional)
+
+Say a label out loud and it prints. This needs a second ESP32-S3 board (N16R8) with an INMP441
+microphone, called the **ear board**: it turns speech into text by itself and sends the words to the
+bridge over the air (no router needed, so it also works away from home, through the bridge's own
+hotspot). Hold the ear board's BOOT button, say the label, let go.
+
+1. Open the bridge's page, then **Voice page** (or go to `http://<your bridge>/voice`), and tap **Pair**.
+2. Switch the ear board on within 5 minutes. The voice page shows "paired".
+3. Set the label size there. Each label prints the words as big as they fit.
+
+After 5 minutes without a press the ear board dozes (radio off) to save battery; pressing BOOT wakes it
+and starts listening in the same press. You can also wire it: the ear board's TX (GPIO 17) to the
+bridge's GPIO 18, and GND to GND.
+
+The ear board's firmware isn't published here yet: it is built on Oído (GPL code, and a speech model
+under a non-commercial licence), and how it can be shared still needs to be worked out.
+
 ## Saved fliers
 
 Store up to 7 print jobs on the bridge and print them with the board's **BOOT** button, no computer needed.

@@ -17,6 +17,9 @@
 #define FLIER_BUTTON_PINS  {4, 5, 6, 7, 15, 16, 17}
 #define CAPTURE_MINUTES    5                    // how long "save the next print" waits
 
+// Voice labels: a wired ear board's TX goes to this pin (over the air needs no wire).
+#define EAR_RX_PIN         18
+
 // Status light: the board's built-in colour LED (GPIO 48 on most ESP32-S3 DevKit boards,
 // GPIO 38 on some newer ones; both are driven). Green = ready, blue = printing,
 // red = no printer, yellow = waiting to save a flier, purple = setup mode.
