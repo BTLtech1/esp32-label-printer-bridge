@@ -25,6 +25,8 @@
 #include <Update.h>
 #include "esp_system.h"
 #include "esp_task_wdt.h"
+#include "hal/wdt_hal.h"
+#include "soc/rtc.h"
 #include "usb/usb_host.h"
 #include "png_label.h"
 #if __has_include("esp32s3/rom/miniz.h")
@@ -207,14 +209,37 @@ static String upTime(uint32_t ms) {
 #define FREEZE_SECONDS 180
 RTC_NOINIT_ATTR static char stage[28];
 RTC_NOINIT_ATTR static uint32_t stageMagic;
-static inline void at(const char *where) { strlcpy(stage, where, sizeof stage); stageMagic = 0xB71F00D5; esp_task_wdt_reset(); }
+
+// Backup freeze guard. The watchdog above runs on the chip's normal clock and needs its interrupts to work.
+// If the whole chip locks up (both cores stuck, or a power dip that leaves it half-alive), it can't fire.
+// The RTC watchdog runs on the chip's separate always-on clock and resets everything when it isn't fed
+// for BACKUP_FREEZE_SECONDS. It's longer than FREEZE_SECONDS, so the normal guard (which logs where it
+// froze) always gets the first go.
+#define BACKUP_FREEZE_SECONDS 240
+static wdt_hal_context_t rtcDog = RWDT_HAL_CONTEXT_DEFAULT();
+static bool rtcDogOn = false;
+static void backupDogStart() {
+  uint32_t ticks = (uint32_t)((uint64_t)BACKUP_FREEZE_SECONDS * rtc_clk_slow_freq_get_hz());
+  wdt_hal_write_protect_disable(&rtcDog);
+  wdt_hal_config_stage(&rtcDog, WDT_STAGE0, ticks, WDT_STAGE_ACTION_RESET_SYSTEM);
+  wdt_hal_enable(&rtcDog);
+  wdt_hal_write_protect_enable(&rtcDog);
+  rtcDogOn = true;
+}
+static inline void backupDogFeed() {
+  if (!rtcDogOn) return;
+  wdt_hal_write_protect_disable(&rtcDog); wdt_hal_feed(&rtcDog); wdt_hal_write_protect_enable(&rtcDog);
+}
+static inline void feedDogs() { esp_task_wdt_reset(); backupDogFeed(); }
+static inline void at(const char *where) { strlcpy(stage, where, sizeof stage); stageMagic = 0xB71F00D5; feedDogs(); }
 
 static const char *restartReason() {
   switch (esp_reset_reason()) {
     case ESP_RST_POWERON: return "power was plugged in";
     case ESP_RST_SW: return "restarted itself (settings saved, update, or install)";
     case ESP_RST_PANIC: return "CRASH";
-    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "FROZE and was restarted (watchdog)";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: return "FROZE and was restarted (watchdog)";
+    case ESP_RST_WDT: return "FROZE completely and the backup watchdog restarted it (often weak power)";
     case ESP_RST_BROWNOUT: return "POWER DIP (weak USB power or cable)";
     case ESP_RST_EXT: return "reset button";
     default: return "other";
@@ -381,7 +406,7 @@ bool printerWrite(const uint8_t *data, size_t len) {
   bool ok = true;
   int tries = 0, waits = 0;
   while (len && ok && printerReady) {
-    esp_task_wdt_reset();                // slow but still trying: not a freeze (each try gives up by itself)
+    feedDogs();                          // slow but still trying: not a freeze (each try gives up by itself)
     // After a failed transfer, carry on in small pieces: gentler on a marginal cable or adapter.
     size_t n = len > USB_CHUNK_BYTES ? USB_CHUNK_BYTES : len;
     if (tries && n > 1024) n = 1024;
@@ -2089,7 +2114,7 @@ void handleUpdateUpload() {
       bool okImg = u.currentSize >= 36 && u.buf[0] == 0xE9 && u.buf[32] == 0x32 && u.buf[33] == 0x54 && u.buf[34] == 0xCD && u.buf[35] == 0xAB;
       if (!okImg) { updErr = "that isn't a BTL Print Bridge update file (use btl-print-bridge-update.bin)"; Update.abort(); return; }
     }
-    esp_task_wdt_reset();
+    feedDogs();
     if (Update.write(u.buf, u.currentSize) != u.currentSize) updErr = Update.errorString();
     updSeen += u.currentSize;
   } else if (u.status == UPLOAD_FILE_END) {
@@ -2265,6 +2290,7 @@ void setup() {
     esp_task_wdt_config_t wd = {.timeout_ms = FREEZE_SECONDS * 1000, .idle_core_mask = 0, .trigger_panic = true};
     if (esp_task_wdt_reconfigure(&wd) != ESP_OK) esp_task_wdt_init(&wd);
     esp_task_wdt_add(NULL);              // watch this (the main loop's) task
+    backupDogStart();                    // and the backup guard for a full lock-up
     at("starting up");
   }
   WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
