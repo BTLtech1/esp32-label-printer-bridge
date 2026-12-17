@@ -36,9 +36,10 @@
 #include "rom/miniz.h"
 #endif
 #include "config.h"
+#include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.25.0"
+#define FIRMWARE_VERSION "1.25.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1110,7 +1111,7 @@ String htmlEsc(const String &s) {
 const char PAGE_HEAD[] PROGMEM = R"HTML(<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BTL Print Bridge</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2315171d'/%3E%3Crect x='17' y='15' width='30' height='40' rx='4' fill='%23ffbf1f'/%3E%3Crect x='23' y='24' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='32' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='40' width='11' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='8' y='9' width='48' height='10' rx='5' fill='%239aa2ae'/%3E%3Crect x='14' y='13' width='36' height='3' rx='1.5' fill='%2315171d'/%3E%3C/svg%3E"><style>body{font:16px system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px;color:#16181d;background:#f3f2ef}
 h1{font-size:24px}.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:12px 0}label{display:block;margin:10px 0 4px;font-weight:600}
-input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;font:inherit}button{margin-top:14px;padding:12px 18px;border:0;border-radius:8px;background:#d9471f;color:#fff;font:600 16px system-ui;cursor:pointer}button[disabled]{opacity:.4;cursor:default}
+input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;font:inherit}input[type=checkbox]{width:auto;padding:0;margin:0 8px 0 0;vertical-align:middle}button{margin-top:14px;padding:12px 18px;border:0;border-radius:8px;background:#d9471f;color:#fff;font:600 16px system-ui;cursor:pointer}button[disabled]{opacity:.4;cursor:default}
 .ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{background:#f6f5f1;border:2px solid #cfcbc2;border-radius:12px;padding:12px 14px;margin-top:14px}.fl>b:first-of-type{font-size:18px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.fl{background:#22262c;border-color:#3a4048}small{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
 
 // "Print text" card: the browser draws the text, turns it into a black-and-white image and
@@ -1865,7 +1866,7 @@ void handleRoot() {
          "(the bridge remembers it for this printer)</small></div>";
     if (earPaired || earSeen)
       h += "<div class=card><b>Voice labels</b> <small>" + String(earListening ? "listening..." : earActive() ? "ear board connected" : "ear board paired") +
-           ". Hold its BOOT, say the label, let go. <a href=/voice>Voice page</a></small></div>";
+           ". Hold its record key (or BOOT), say the label, let go. <a href=/voice>Voice page</a></small></div>";
     h += FPSTR(TEXT_TOOL);
     h += "<div class=card><b>Saved fliers</b><br><small>To save one: click <b>Save next print here</b> under the flier you want, then print the flier from your computer to this printer "
          "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
@@ -2304,6 +2305,8 @@ void serviceHealth() {
 String voiceText, voiceNote, voiceBy;
 uint32_t voiceSeq = 0;
 bool voicePrinted = false, cfgVoicePrint = true;
+bool cfgVoiceFlip = false;
+bool cfgVoiceDigits = true;  // "twenty three" prints as "23" (numwords.h)   // turn voice labels 180 degrees, so they come out of the printer readable
 float cfgVoiceW = 1.0f, cfgVoiceH = 1.0f;   // label size for voice labels, in inches
 
 // Fits the words onto the voice label size as big as they go, centred, in the built-in 5x7 font scaled
@@ -2358,7 +2361,9 @@ static bool printVoiceLabel(String t) {
   const int BAND = 32;
   lastBegin();
   if (cfgLang == "tspl") {
-    char hdr[96]; snprintf(hdr, sizeof hdr, "SIZE %.1f mm,%.1f mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 0\r\nCLS\r\n", W * 25.4f / DPI, H * 25.4f / DPI);
+    // SET TEAR ON: after printing, feed the label out to the tear bar (and pull back before the next one);
+    // without it some printers (PM-241) stop with a small label only halfway out
+    char hdr[128]; snprintf(hdr, sizeof hdr, "SIZE %.1f mm,%.1f mm\r\nGAP 3 mm,0 mm\r\nSET TEAR ON\r\nDIRECTION %d\r\nCLS\r\n", W * 25.4f / DPI, H * 25.4f / DPI, cfgVoiceFlip ? 1 : 0);
     puts_(hdr);
     for (int y0 = 0; y0 < H && ok; y0 += BAND) {
       int rows = min(BAND, H - y0); if (blank(y0, rows)) continue;
@@ -2369,7 +2374,7 @@ static bool printVoiceLabel(String t) {
     puts_("PRINT 1,1\r\n"); flush();
   } else {
     puts_("^XA^SZ2^JMA^MCY^PMN^PW" + String(W) + "^MNW^LL" + String(H) + "~JSN^JZY^LH0,0^LRN^XZ");
-    puts_("^XA^PW" + String(W) + "^LL" + String(H) + "^LH0,0");
+    puts_("^XA^PW" + String(W) + "^LL" + String(H) + "^LH0,0" + String(cfgVoiceFlip ? "^POI" : "^PON"));
     static const char HX[] = "0123456789ABCDEF";
     for (int y0 = 0; y0 < H && ok; y0 += BAND) {
       int rows = min(BAND, H - y0), bytes = rows * RB; if (blank(y0, rows)) continue;
@@ -2388,6 +2393,7 @@ static bool printVoiceLabel(String t) {
 // Shows, logs and (if printing is on) prints what the ear board heard.
 void voiceDeliver(String t) {
   t.trim();
+  if (cfgVoiceDigits) t = String(spokenNumbersToDigits(std::string(t.c_str())).c_str());
   voiceText = t; voiceNote = ""; voicePrinted = false;
   if (!t.length()) voiceNote = "Didn't hear any words. Talk a bit louder or closer to the mic.";
   else if (!cfgVoicePrint) voiceNote = "Printing is off on the voice page.";
@@ -2423,7 +2429,7 @@ static void onEarNow(const esp_now_recv_info_t *info, const uint8_t *data, int l
 void startEarLink() {
   Serial1.begin(115200, SERIAL_8N1, EAR_RX_PIN, -1);   // the wired ear board's text
   Preferences p; p.begin("bridge", true); earPaired = p.getBytes("earmac", earMac, 6) == 6;
-  cfgVoicePrint = p.getBool("vprint", true); cfgVoiceW = p.getFloat("vw", 1.0f); cfgVoiceH = p.getFloat("vh", 1.0f); p.end();
+  cfgVoicePrint = p.getBool("vprint", true); cfgVoiceFlip = p.getBool("vflip", false); cfgVoiceDigits = p.getBool("vdigits", true); cfgVoiceW = p.getFloat("vw", 1.0f); cfgVoiceH = p.getFloat("vh", 1.0f); p.end();
   if (esp_now_init() != ESP_OK) { logNote("Voice: the over-the-air ear link didn't start"); return; }
   earQ = xQueueCreate(8, sizeof(EarMsg));
   esp_now_register_recv_cb(onEarNow);
@@ -2479,7 +2485,7 @@ void serviceEar() {
 void handleVoiceJson() {
   String j = "{\"seq\":" + String(voiceSeq) + ",\"text\":\"" + jsonEsc(voiceText) + "\",\"note\":\"" + jsonEsc(voiceNote) + "\",\"printed\":" + (voicePrinted ? "true" : "false") +
              ",\"listening\":" + (earListening ? "true" : "false") + ",\"ear\":" + (earSeen ? "true" : "false") + ",\"by\":\"" + jsonEsc(voiceBy) + "\"" +
-             ",\"print\":" + (cfgVoicePrint ? "true" : "false") + ",\"w\":" + String(cfgVoiceW, 2) + ",\"h\":" + String(cfgVoiceH, 2) + ",\"printer\":" + (printerReady ? "true" : "false") +
+             ",\"print\":" + (cfgVoicePrint ? "true" : "false") + ",\"flip\":" + (cfgVoiceFlip ? "true" : "false") + ",\"digits\":" + (cfgVoiceDigits ? "true" : "false") + ",\"w\":" + String(cfgVoiceW, 2) + ",\"h\":" + String(cfgVoiceH, 2) + ",\"printer\":" + (printerReady ? "true" : "false") +
              ",\"earmac\":\"" + earMacText() + "\",\"pairing\":" + String(earPairUntil > millis() ? (earPairUntil - millis()) / 1000 : 0) +
              ",\"status\":\"" + jsonEsc(earStatus) + "\",\"heard\":" + String(earHeardAt ? (millis() - earHeardAt) / 1000 : -1) + "}";
   web.send(200, "application/json", j);
@@ -2487,6 +2493,8 @@ void handleVoiceJson() {
 void handleVoiceSet() {
   Preferences p; p.begin("bridge", false);
   if (web.hasArg("print")) { cfgVoicePrint = web.arg("print") == "1"; p.putBool("vprint", cfgVoicePrint); }
+  if (web.hasArg("flip")) { cfgVoiceFlip = web.arg("flip") == "1"; p.putBool("vflip", cfgVoiceFlip); }
+  if (web.hasArg("digits")) { cfgVoiceDigits = web.arg("digits") == "1"; p.putBool("vdigits", cfgVoiceDigits); }
   if (web.hasArg("w")) { float v = web.arg("w").toFloat(); if (v >= 0.4f && v <= 4.1f) { cfgVoiceW = v; p.putFloat("vw", v); } }
   if (web.hasArg("h")) { float v = web.arg("h").toFloat(); if (v >= 0.4f && v <= 12.0f) { cfgVoiceH = v; p.putFloat("vh", v); } }
   p.end();
@@ -2496,13 +2504,17 @@ void handleVoiceSet() {
 }
 
 const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <small>(needs an ear board: see <a href="https://github.com/BTLtech1/esp32-label-printer-bridge#voice-labels-optional" target=_blank>how to make one</a>)</small><br>
-<small>Hold the ear board's <b>BOOT</b> button, say the label, let go. What it heard shows here, and it prints at the label size below.</small>
+<small>Hold the ear board's record key (or <b>BOOT</b>), say the label, let go. What it heard shows here, and it prints at the label size below.</small>
 <div style="margin-top:12px">Ear board: <span id=em>checking...</span> <button id=emp type=button style="display:none">Pair</button> <button id=emf type=button style="display:none">Forget</button><br><small id=es></small></div>
-<label style="display:block;margin-top:12px"><input type=checkbox id=vp> Print what it hears</label>
+<label style="display:block;margin-top:12px;font-weight:400"><input type=checkbox id=vp> Print what it hears</label>
+<label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vf> Flip labels upside down (so they come out readable)</label>
+<label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vd> Write numbers as digits (12, not twelve)</label>
 <div style="margin-top:10px">Label <input id=vw type=number step=0.25 min=0.5 max=4 style="width:70px"> &times; <input id=vh type=number step=0.25 min=0.5 max=12 style="width:70px"> in <small id=vs></small></div>
 <div id=vo style="margin-top:12px;font-size:15px"></div></div>
 <script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true;
 $('vp').onchange=function(){fetch('/voice-set?print='+(this.checked?1:0))};
+$('vf').onchange=function(){fetch('/voice-set?flip='+(this.checked?1:0))};
+$('vd').onchange=function(){fetch('/voice-set?digits='+(this.checked?1:0))};
 function sz(){fetch('/voice-set?w='+$('vw').value+'&h='+$('vh').value).then(function(){$('vs').textContent='saved'})}
 $('vw').onchange=sz;$('vh').onchange=sz;
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
@@ -2511,7 +2523,7 @@ function row(j){var d=document.createElement('div');d.style.cssText='padding:6px
 var b=document.createElement('b');b.textContent=j.text?'"'+j.text+'"':'(nothing)';d.append(b);
 var s=document.createElement('small');s.textContent=(j.by?' ('+j.by+')':'')+(j.printed?', printed.':'.')+(j.note?' '+j.note:'');d.append(s);return d}
 function tick(){fetch('/voice.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-if(first){first=false;$('vp').checked=j.print;$('vw').value=j.w;$('vh').value=j.h;last=j.seq}
+if(first){first=false;$('vp').checked=j.print;$('vf').checked=j.flip;$('vd').checked=j.digits;$('vw').value=j.w;$('vh').value=j.h;last=j.seq}
 $('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+' ('+j.earmac+')':j.pairing>0?'pairing: make sure the ear board is switched on ('+j.pairing+' s left)':'not paired';
 $('emp').style.display=j.earmac||j.pairing>0?'none':'';$('emf').style.display=j.earmac?'':'none';
 $('es').textContent=(j.status?'Last from the ear board: '+j.status+'. ':'')+(j.printer?'':'No printer connected.');
