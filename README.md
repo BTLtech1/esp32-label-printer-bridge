@@ -135,8 +135,9 @@ After 5 minutes without a press the ear board dozes (radio off) to save battery;
 and starts listening in the same press. You can also wire it: the ear board's TX (GPIO 17) to the
 bridge's GPIO 18, and GND to GND.
 
-The ear board's firmware isn't published here yet: it is built on Oído (GPL code, and a speech model
-under a non-commercial licence), and how it can be shared still needs to be worked out.
+Install the ear board's firmware from [btltech1.github.io/btl-ear](https://btltech1.github.io/btl-ear/)
+([source](https://github.com/BTLtech1/btl-ear)). It is built on Oído, and its speech model is for personal and
+hobby use only (no commercial use, including inside a business): see that repo's licence notes.
 
 ## Saved fliers
 
