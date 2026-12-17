@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.25.1"
+#define FIRMWARE_VERSION "1.26.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2426,6 +2426,104 @@ static void onEarNow(const esp_now_recv_info_t *info, const uint8_t *data, int l
   EarMsg m; memcpy(m.mac, info->src_addr, 6); m.len = len > 250 ? 250 : len; memcpy(m.d, data, m.len); m.d[m.len] = 0;
   xQueueSend(earQ, &m, 0);
 }
+// ---- updating the ear board over the air. The voice page's browser downloads the ear's program from its install
+// site and uploads it here (/ear-update); the bridge then passes it to the ear in 240-byte pieces, one at a time,
+// each answered by the ear with the next offset it wants ("BTLK"), so a lost piece is simply sent again. The ear
+// checks the whole image before switching to it, and goes back to the old one if the new one doesn't start.
+// Print jobs keep their priority: a job holds up the loop, and the ear just waits for the next piece.
+#define EAR_UPD_FILE "/ear-update.bin"
+#define EAR_UPD_PIECE 240
+String earVersion;                 // what the ear reported ("BTLI <version>"), empty = not known yet
+int earUpdState = 0;               // 0 idle, 1 ear getting ready, 2 sending, 3 finishing, 4 done, 5 failed
+String earUpdMsg;
+static File earUpdF;
+static uint32_t earUpdSize = 0, earUpdOff = 0, earUpdSentAt = 0, earQueryAt = 0;
+static int earUpdTries = 0;
+static void earUpdSend(char tag, uint32_t v, bool withData) {
+  uint8_t b[8 + EAR_UPD_PIECE];
+  b[0] = 'B'; b[1] = 'T'; b[2] = 'L'; b[3] = tag; memcpy(b + 4, &v, 4);
+  int n = 8;
+  if (withData) { earUpdF.seek(v); n += earUpdF.read(b + 8, min((uint32_t)EAR_UPD_PIECE, earUpdSize - v)); }
+  esp_now_send(earMac, b, tag == 'F' ? 4 : n);
+  earUpdSentAt = millis();
+}
+static void earUpdEnd(int state, const String &msg) {
+  earUpdState = state; earUpdMsg = msg;
+  if (earUpdF) earUpdF.close();
+  FFat.remove(EAR_UPD_FILE);
+  logEvent("Ear update: " + msg);
+}
+static void earUpdNext() {   // send the piece the ear asked for, or "finished" once it has everything
+  if (earUpdOff >= earUpdSize) { earUpdState = 3; earUpdSend('F', 0, false); }
+  else { earUpdState = 2; earUpdSend('D', earUpdOff, true); }
+}
+// replies from the ear; true when the message was one of these
+static bool earUpdReply(const EarMsg &m) {
+  if (m.len >= 5 && !memcmp(m.d, "BTLI ", 5)) {
+    String v = String(m.d + 5); v.trim();
+    if (v.length() && v.length() < 48 && v != earVersion) { earVersion = v; logEvent("Ear board firmware: " + v); }
+    return true;
+  }
+  if (m.len < 8 || memcmp(m.d, "BTL", 3) || !strchr("KOX", m.d[3])) return false;
+  uint32_t v; memcpy(&v, m.d + 4, 4);
+  if (m.d[3] == 'K' && (earUpdState == 1 || earUpdState == 2 || earUpdState == 3)) { earUpdOff = v; earUpdTries = 0; earUpdNext(); }
+  else if (m.d[3] == 'O' && earUpdState == 3) { earVersion = ""; earUpdEnd(4, "installed; the ear board is restarting with it"); }
+  else if (m.d[3] == 'X' && earUpdState >= 1 && earUpdState <= 3) {
+    String why = String(m.d + 8).substring(0, 64);
+    earUpdEnd(5, "the ear board refused it (" + why + ")");
+  }
+  return true;
+}
+static void earUpdService() {
+  if (earUpdState < 1 || earUpdState > 3) return;
+  uint32_t wait = earUpdState == 1 ? 25000 : 400;   // getting ready erases flash: a few seconds
+  if (millis() - earUpdSentAt < wait) return;
+  if (++earUpdTries > (earUpdState == 1 ? 3 : 60)) { earUpdEnd(5, "the ear board stopped answering (press its record key to wake it, then try again)"); return; }
+  if (earUpdState == 1) earUpdSend('U', earUpdSize, false); else earUpdNext();
+}
+// upload from the voice page
+static String earUpdErr;
+static size_t earUpdGot = 0;
+void handleEarUpdUpload() {
+  HTTPUpload &u = web.upload();
+  if (u.status == UPLOAD_FILE_START) {
+    earUpdErr = ""; earUpdGot = 0;
+    if (earUpdState >= 1 && earUpdState <= 3) { earUpdErr = "an update is already running"; return; }
+    if (!fsReady) { earUpdErr = "the bridge's storage isn't ready"; return; }
+    FFat.remove(EAR_UPD_FILE);
+    earUpdF = FFat.open(EAR_UPD_FILE, FILE_WRITE);
+    if (!earUpdF) earUpdErr = "couldn't save the file on the bridge";
+  } else if (u.status == UPLOAD_FILE_WRITE) {
+    if (earUpdErr.length() || !earUpdF) return;
+    if (earUpdGot == 0) {   // an ESP32 program starts with 0xE9 and has the app-description magic at byte 32
+      bool okImg = u.currentSize >= 36 && u.buf[0] == 0xE9 && u.buf[32] == 0x32 && u.buf[33] == 0x54 && u.buf[34] == 0xCD && u.buf[35] == 0xAB;
+      if (!okImg) { earUpdErr = "that isn't an ear board program file"; return; }
+    }
+    if (FFat.freeBytes() < u.currentSize + 32768) { earUpdErr = "not enough room on the bridge (delete a saved flier?)"; return; }
+    feedDogs();
+    if (earUpdF.write(u.buf, u.currentSize) != u.currentSize) earUpdErr = "couldn't save the file on the bridge";
+    earUpdGot += u.currentSize;
+  } else if (u.status == UPLOAD_FILE_ABORTED) {
+    earUpdErr = "upload interrupted";
+  }
+}
+void handleEarUpdDone() {
+  if (earUpdF) earUpdF.close();
+  if (!earUpdErr.length()) {
+    if (!earPaired || !esp_now_is_peer_exist(earMac)) earUpdErr = "the ear board isn't connected: press its record key to wake it";
+    else if (!earHeardAt || millis() - earHeardAt > 90000) earUpdErr = "the ear board is dozing: press its record key once to wake it, then try again";
+  }
+  if (earUpdErr.length()) { FFat.remove(EAR_UPD_FILE); logEvent("Ear update not started: " + earUpdErr); web.send(400, "text/plain", earUpdErr); return; }
+  earUpdF = FFat.open(EAR_UPD_FILE, FILE_READ);
+  earUpdSize = earUpdF ? earUpdF.size() : 0;
+  if (earUpdSize < 1024) { earUpdEnd(5, "the file was empty"); web.send(400, "text/plain", earUpdMsg); return; }
+  earUpdOff = 0; earUpdTries = 0; earUpdMsg = "";
+  earUpdState = 1;
+  earUpdSend('U', earUpdSize, false);
+  logEvent("Ear update: sending " + String(earUpdSize / 1024) + " KB to the ear board");
+  web.send(200, "text/plain", "started");
+}
+
 void startEarLink() {
   Serial1.begin(115200, SERIAL_8N1, EAR_RX_PIN, -1);   // the wired ear board's text
   Preferences p; p.begin("bridge", true); earPaired = p.getBytes("earmac", earMac, 6) == 6;
@@ -2454,6 +2552,7 @@ static void earNowService() {
       continue;
     }
     earHeardAt = millis();
+    if (earUpdReply(m)) continue;
     if (!memcmp(m.d, "BTLH", 4)) {
       // Answer on the radio that's up: the home Wi-Fi one, or the hotspot one when it's away from home (setup mode)
       wifi_interface_t ifx = (WiFi.getMode() & WIFI_MODE_STA) && !setupMode ? WIFI_IF_STA : WIFI_IF_AP;
@@ -2464,6 +2563,8 @@ static void earNowService() {
         esp_now_add_peer(&pi);
       }
       esp_now_send(earMac, (const uint8_t *)"BTLA", 4);
+      // older ear firmware never says which version it is; ask now and then (it answers only if it can update)
+      if (!earVersion.length() && earUpdState == 0 && millis() - earQueryAt > 60000) { earQueryAt = millis(); esp_now_send(earMac, (const uint8_t *)"BTLQ", 4); }
       continue;
     }
     earHandle(String(m.d), "over the air");
@@ -2473,6 +2574,7 @@ void serviceEar() {
   if (earListening && millis() - earAt > 30000) earListening = false;
   if (earPairUntil && millis() > earPairUntil) { earPairUntil = 0; if (!earPaired) logEvent("Voice: no ear board called while pairing was on"); }
   earNowService();
+  earUpdService();
   while (Serial1.available()) {
     char c = (char)Serial1.read();
     if (c == '\r') continue;
@@ -2487,7 +2589,9 @@ void handleVoiceJson() {
              ",\"listening\":" + (earListening ? "true" : "false") + ",\"ear\":" + (earSeen ? "true" : "false") + ",\"by\":\"" + jsonEsc(voiceBy) + "\"" +
              ",\"print\":" + (cfgVoicePrint ? "true" : "false") + ",\"flip\":" + (cfgVoiceFlip ? "true" : "false") + ",\"digits\":" + (cfgVoiceDigits ? "true" : "false") + ",\"w\":" + String(cfgVoiceW, 2) + ",\"h\":" + String(cfgVoiceH, 2) + ",\"printer\":" + (printerReady ? "true" : "false") +
              ",\"earmac\":\"" + earMacText() + "\",\"pairing\":" + String(earPairUntil > millis() ? (earPairUntil - millis()) / 1000 : 0) +
-             ",\"status\":\"" + jsonEsc(earStatus) + "\",\"heard\":" + String(earHeardAt ? (millis() - earHeardAt) / 1000 : -1) + "}";
+             ",\"status\":\"" + jsonEsc(earStatus) + "\",\"heard\":" + String(earHeardAt ? (millis() - earHeardAt) / 1000 : -1) +
+             ",\"earver\":\"" + jsonEsc(earVersion) + "\",\"upd\":" + String(earUpdState) + ",\"updmsg\":\"" + jsonEsc(earUpdMsg) + "\",\"updpct\":" +
+             String(earUpdSize ? (int)(100ULL * earUpdOff / earUpdSize) : 0) + "}";
   web.send(200, "application/json", j);
 }
 void handleVoiceSet() {
@@ -2510,6 +2614,7 @@ const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <sm
 <label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vf> Flip labels upside down (so they come out readable)</label>
 <label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vd> Write numbers as digits (12, not twelve)</label>
 <div style="margin-top:10px">Label <input id=vw type=number step=0.25 min=0.5 max=4 style="width:70px"> &times; <input id=vh type=number step=0.25 min=0.5 max=12 style="width:70px"> in <small id=vs></small></div>
+<div style="margin-top:12px">Ear firmware: <span id=ev>checking...</span> <button id=eu type=button style="display:none">Update the ear</button> <small id=eum></small></div>
 <div id=vo style="margin-top:12px;font-size:15px"></div></div>
 <script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true;
 $('vp').onchange=function(){fetch('/voice-set?print='+(this.checked?1:0))};
@@ -2519,6 +2624,19 @@ function sz(){fetch('/voice-set?w='+$('vw').value+'&h='+$('vh').value).then(func
 $('vw').onchange=sz;$('vh').onchange=sz;
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
 $('emf').onclick=function(){if(confirm('Forget this ear board? You can pair it (or another one) again after.'))fetch('/voice-set?forgetear=1')};
+var EAR='https://btltech1.github.io/btl-ear/',latest='';
+fetch(EAR+'version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){latest=j.version||''}).catch(function(){});
+$('eu').onclick=function(){var b=this,m=$('eum');b.disabled=true;m.textContent='Downloading...';
+fetch(EAR+'firmware/btl-ear-app.bin',{cache:'no-store'}).then(function(r){if(!r.ok)throw 'download failed';return r.blob()}).then(function(f){
+var d=new FormData();d.append('f',f,'btl-ear-app.bin');m.textContent='Sending to the bridge...';return fetch('/ear-update',{method:'POST',body:d})}).then(function(r){return r.text().then(function(t){if(!r.ok)throw t})})
+.catch(function(e){m.textContent='Update failed: '+e;b.disabled=false})};
+function fw(j){var e=$('ev'),b=$('eu'),m=$('eum');
+if(j.upd>=1&&j.upd<=3){e.textContent=j.earver||'?';b.style.display='none';m.textContent=j.upd==1?'The ear is getting ready...':j.upd==2?'Sending to the ear: '+j.updpct+'%':'The ear is checking it...';return}
+if(j.updmsg&&(j.upd==4||j.upd==5))m.textContent=(j.upd==4?'Done: ':'Update failed: ')+j.updmsg;
+if(!j.earmac){e.textContent='-';b.style.display='none';return}
+if(!j.earver){e.textContent='unknown (press its record key to wake it; if it stays unknown, give the ear one USB install from btltech1.github.io/btl-ear to get updates here)';b.style.display='none';return}
+e.textContent=j.earver+(latest&&latest==j.earver?' (latest)':'');
+b.style.display=latest&&latest!=j.earver?'':'none';if(latest&&latest!=j.earver)b.textContent='Update the ear to '+latest;b.disabled=false}
 function row(j){var d=document.createElement('div');d.style.cssText='padding:6px 0;border-top:1px solid #444';
 var b=document.createElement('b');b.textContent=j.text?'"'+j.text+'"':'(nothing)';d.append(b);
 var s=document.createElement('small');s.textContent=(j.by?' ('+j.by+')':'')+(j.printed?', printed.':'.')+(j.note?' '+j.note:'');d.append(s);return d}
@@ -2527,6 +2645,7 @@ if(first){first=false;$('vp').checked=j.print;$('vf').checked=j.flip;$('vd').che
 $('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+' ('+j.earmac+')':j.pairing>0?'pairing: make sure the ear board is switched on ('+j.pairing+' s left)':'not paired';
 $('emp').style.display=j.earmac||j.pairing>0?'none':'';$('emf').style.display=j.earmac?'':'none';
 $('es').textContent=(j.status?'Last from the ear board: '+j.status+'. ':'')+(j.printer?'':'No printer connected.');
+fw(j);
 if(j.seq!=last){last=j.seq;$('vo').prepend(row(j))}}).catch(function(){}).then(function(){setTimeout(tick,1000)})}tick()})()</script>
 )HTML";
 
@@ -2595,6 +2714,7 @@ void setup() {
   web.on("/voice", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Voice labels (" + hostName + ")</title>"); h += "<p><a href=/>&larr; Back to the bridge</a></p>"; h += FPSTR(VOICE_PAGE); web.send(200, "text/html", h); });
   web.on("/voice.json", handleVoiceJson);
   web.on("/voice-set", handleVoiceSet);
+  web.on("/ear-update", HTTP_POST, handleEarUpdDone, handleEarUpdUpload);
   web.on("/share-done", handleShareDone);
   web.on("/flier", HTTP_POST, handleFlier);
   web.on("/buttons", HTTP_POST, handleButtons);

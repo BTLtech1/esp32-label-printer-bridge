@@ -131,6 +131,9 @@ hotspot). Hold the ear board's BOOT button, say the label, let go.
 2. Switch the ear board on within 5 minutes. The voice page shows "paired".
 3. Set the label size there. Each label prints the words as big as they fit.
 
+The voice page also shows the ear's firmware version, with an **Update the ear** button when a newer one is
+out: the bridge passes the update to the ear over the air, so the ear never needs your Wi-Fi.
+
 After 5 minutes without a press the ear board dozes (radio off) to save battery; pressing BOOT wakes it
 and starts listening in the same press. You can also wire it: the ear board's TX (GPIO 17) to the
 bridge's GPIO 18, and GND to GND.
