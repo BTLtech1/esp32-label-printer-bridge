@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.26.3"
+#define FIRMWARE_VERSION "1.26.4"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2640,18 +2640,18 @@ function sz(){fetch('/voice-set?w='+$('vw').value+'&h='+$('vh').value).then(func
 $('vw').onchange=sz;$('vh').onchange=sz;
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
 $('emf').onclick=function(){if(confirm('Forget this ear board? You can pair it (or another one) again after.'))fetch('/voice-set?forgetear=1')};
-var SITE='https://btltech1.github.io/btl-ear/',EAR=SITE,latest='',lat={std:'',bt:''};   // two editions: standard, and BabyTalk (versions start with bt-)
+var SITE='https://btltech1.github.io/btl-ear/',EAR=SITE,FILE='btl-ear-app.bin',latest='',lat={std:'',bt:'',ws:''};   // editions: standard; BabyTalk (bt-); BabyTalk on the Waveshare audio board (btws-)
 fetch(SITE+'version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.std=j.version||''}).catch(function(){});
-fetch(SITE+'babytalk/version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.bt=j.version||''}).catch(function(){});
+fetch(SITE+'babytalk/version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.bt=j.version||'';lat.ws=j.ws||''}).catch(function(){});
 $('eu').onclick=function(){var b=this,m=$('eum');b.disabled=true;m.textContent='Downloading...';
-fetch(EAR+'firmware/btl-ear-app.bin',{cache:'no-store'}).then(function(r){if(!r.ok)throw 'download failed';return r.blob()}).then(function(f){
+fetch(EAR+'firmware/'+FILE,{cache:'no-store'}).then(function(r){if(!r.ok)throw 'download failed';return r.blob()}).then(function(f){
 var d=new FormData();d.append('f',f,'btl-ear-app.bin');m.textContent='Sending to the bridge...';return fetch('/ear-update',{method:'POST',body:d})}).then(function(r){return r.text().then(function(t){if(!r.ok)throw t})})
 .catch(function(e){m.textContent='Update failed: '+e;b.disabled=false})};
 function fw(j){var e=$('ev'),b=$('eu'),m=$('eum');
 if(j.upd>=1&&j.upd<=3){e.textContent=j.earver||'?';b.style.display='none';m.textContent=j.upd==1?'The ear is getting ready...':j.upd==2?'Sending to the ear: '+j.updpct+'%':'The ear is checking it...';return}
 if(j.updmsg&&(j.upd==4||j.upd==5))m.textContent=(j.upd==4?'Done: ':'Update failed: ')+j.updmsg;
 if(!j.earmac){e.textContent='-';b.style.display='none';return}
-if(j.earver){var bt=j.earver.indexOf('bt-')==0;EAR=SITE+(bt?'babytalk/':'');latest=bt?lat.bt:lat.std}
+if(j.earver){var ws=j.earver.indexOf('btws-')==0,bt=j.earver.indexOf('bt-')==0;EAR=SITE+(bt||ws?'babytalk/':'');FILE=ws?'btl-ear-ws-app.bin':'btl-ear-app.bin';latest=ws?lat.ws:bt?lat.bt:lat.std}
 if(!j.earver){e.textContent='unknown (press its record key to wake it; if it stays unknown, give the ear one USB install from btltech1.github.io/btl-ear to get updates here)';b.style.display='none';return}
 e.textContent=j.earver+(latest&&latest==j.earver?' (latest)':'');
 b.style.display=latest&&latest!=j.earver?'':'none';if(latest&&latest!=j.earver)b.textContent='Update the ear to '+latest;b.disabled=false}
@@ -2684,7 +2684,7 @@ function save(){try{localStorage.setItem(K,JSON.stringify(rows))}catch(e){}}
 function other(){var a=$('ob').value.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'');return a}
 $('obs').onclick=function(){try{localStorage.setItem(K+'Other',other())}catch(e){};seen[1]=-1};
 function norm(t){return String(t||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim()}
-function model(j){return !j.earver?'':j.earver.indexOf('bt-')==0?'BabyTalk':'O\u00eddo'}
+function model(j){return !j.earver?'':j.earver.indexOf('btws-')==0?'BabyTalk (Waveshare)':j.earver.indexOf('bt-')==0?'BabyTalk':'O\u00eddo'}
 function add(k,j){var t=Date.now(),txt=j.text||'',r=null;
 for(var i=rows.length-1;i>=0&&t-rows[i].t<20000;i--)if(rows[i].v[k]==null&&rows[i].v[1-k]!=null){r=rows[i];break}
 if(!r){r={t:t,ex:$('ex').value.trim(),v:[null,null],m:[null,null]};rows.push(r)}
