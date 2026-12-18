@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.26.0"
+#define FIRMWARE_VERSION "1.26.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1808,7 +1808,8 @@ void handleRoot() {
        "<script>setInterval(()=>fetch('/status',{signal:AbortSignal.timeout(4000)}).then(r=>r.text()).then(t=>document.getElementById('st').innerHTML=t).catch(()=>{document.getElementById('st').innerHTML='<b class=bad>Can\\'t reach this board.</b><br><small>Is it unplugged, restarting or off the Wi-Fi? This updates by itself when it\\'s back.</small>'}),3000)</script>";
   if (!setupMode) {
     // Each board's page gets its own name, so bookmarks for two boards are told apart
-    h.replace("<title>BTL Print Bridge</title>", "<title>BTL Print Bridge (" + hostName + ")</title>");
+    // the printer's name first, so tabs and bookmarks of several bridges tell apart ("RP421A bridge (btl-printer-68c8)")
+    h.replace("<title>BTL Print Bridge</title>", "<title>" + (printerModel.length() ? htmlEsc(printerModel) + " bridge" : String("BTL Print Bridge")) + " (" + hostName + ")</title>");
     String ip = WiFi.localIP().toString();
     h += "<p style=\"margin:-4px 4px 12px\"><small><b>Bookmark this page</b> (Ctrl+D; on a phone, Share &rarr; Add to Home Screen). "
          "Its address never changes: <a href=\"http://" + hostName + ".local/\">" + hostName + ".local</a>. "
