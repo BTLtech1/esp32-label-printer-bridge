@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.26.1"
+#define FIRMWARE_VERSION "1.26.2"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1868,6 +1868,9 @@ void handleRoot() {
     if (earPaired || earSeen)
       h += "<div class=card><b>Voice labels</b> <small>" + String(earListening ? "listening..." : earActive() ? "ear board connected" : "ear board paired") +
            ". Hold its record key (or BOOT), say the label, let go. <a href=/voice>Voice page</a></small></div>";
+    else   // always findable: pairing an ear starts on the voice page
+      h += "<div class=card><b>Voice labels</b> <small>Say a label and it prints, with a BTL Ear board. "
+           "<a href=/voice>Voice page</a> (pair an ear there) &middot; <a href=\"https://btltech1.github.io/btl-ear/\" target=_blank>make an ear</a></small></div>";
     h += FPSTR(TEXT_TOOL);
     h += "<div class=card><b>Saved fliers</b><br><small>To save one: click <b>Save next print here</b> under the flier you want, then print the flier from your computer to this printer "
          "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
