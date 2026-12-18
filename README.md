@@ -134,6 +134,11 @@ hotspot). Hold the ear board's BOOT button, say the label, let go.
 The voice page also shows the ear's firmware version, with an **Update the ear** button when a newer one is
 out: the bridge passes the update to the ear over the air, so the ear never needs your Wi-Fi.
 
+**Comparing two ears** (for example the standard ear and the BabyTalk edition): pair each ear with its own
+bridge, open **Compare two ears** from either voice page, and type the other bridge's address. Hold both record
+keys and say it once: the two results line up in one row. Type what you'll say first and the rows are marked
+right or wrong for you; download the results as a CSV. The rows stay in that browser only.
+
 After 5 minutes without a press the ear board dozes (radio off) to save battery; pressing BOOT wakes it
 and starts listening in the same press. You can also wire it: the ear board's TX (GPIO 17) to the
 bridge's GPIO 18, and GND to GND.

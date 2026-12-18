@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.26.2"
+#define FIRMWARE_VERSION "1.26.3"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2588,13 +2588,24 @@ void serviceEar() {
   }
 }
 
+// Lets a page on another bridge (the Compare page) read this one. Only http pages on the home network are let in:
+// a .local name or a private address, so an internet site open in the same browser can't read what was heard.
+static void allowHomeOrigin() {
+  String o = web.header("Origin");
+  if (!o.startsWith("http://")) return;
+  String h = o.substring(7); int c = h.indexOf(':'); if (c >= 0) h = h.substring(0, c);
+  IPAddress ip; bool priv = false;
+  if (ip.fromString(h)) priv = ip[0] == 10 || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31);
+  if (priv || h.endsWith(".local")) web.sendHeader("Access-Control-Allow-Origin", o);
+}
 void handleVoiceJson() {
+  allowHomeOrigin();
   String j = "{\"seq\":" + String(voiceSeq) + ",\"text\":\"" + jsonEsc(voiceText) + "\",\"note\":\"" + jsonEsc(voiceNote) + "\",\"printed\":" + (voicePrinted ? "true" : "false") +
              ",\"listening\":" + (earListening ? "true" : "false") + ",\"ear\":" + (earSeen ? "true" : "false") + ",\"by\":\"" + jsonEsc(voiceBy) + "\"" +
              ",\"print\":" + (cfgVoicePrint ? "true" : "false") + ",\"flip\":" + (cfgVoiceFlip ? "true" : "false") + ",\"digits\":" + (cfgVoiceDigits ? "true" : "false") + ",\"w\":" + String(cfgVoiceW, 2) + ",\"h\":" + String(cfgVoiceH, 2) + ",\"printer\":" + (printerReady ? "true" : "false") +
              ",\"earmac\":\"" + earMacText() + "\",\"pairing\":" + String(earPairUntil > millis() ? (earPairUntil - millis()) / 1000 : 0) +
              ",\"status\":\"" + jsonEsc(earStatus) + "\",\"heard\":" + String(earHeardAt ? (millis() - earHeardAt) / 1000 : -1) +
-             ",\"earver\":\"" + jsonEsc(earVersion) + "\",\"upd\":" + String(earUpdState) + ",\"updmsg\":\"" + jsonEsc(earUpdMsg) + "\",\"updpct\":" +
+             ",\"name\":\"" + jsonEsc(hostName) + "\",\"earver\":\"" + jsonEsc(earVersion) + "\",\"upd\":" + String(earUpdState) + ",\"updmsg\":\"" + jsonEsc(earUpdMsg) + "\",\"updpct\":" +
              String(earUpdSize ? (int)(100ULL * earUpdOff / earUpdSize) : 0) + "}";
   web.send(200, "application/json", j);
 }
@@ -2619,6 +2630,7 @@ const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <sm
 <label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vd> Write numbers as digits (12, not twelve)</label>
 <div style="margin-top:10px">Label <input id=vw type=number step=0.25 min=0.5 max=4 style="width:70px"> &times; <input id=vh type=number step=0.25 min=0.5 max=12 style="width:70px"> in <small id=vs></small></div>
 <div style="margin-top:12px">Ear firmware: <span id=ev>checking...</span> <button id=eu type=button style="display:none">Update the ear</button> <small id=eum></small></div>
+<div style="margin-top:12px"><small><a href=/compare>Compare two ears</a> (two speech models side by side)</small></div>
 <div id=vo style="margin-top:12px;font-size:15px"></div></div>
 <script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true;
 $('vp').onchange=function(){fetch('/voice-set?print='+(this.checked?1:0))};
@@ -2628,8 +2640,9 @@ function sz(){fetch('/voice-set?w='+$('vw').value+'&h='+$('vh').value).then(func
 $('vw').onchange=sz;$('vh').onchange=sz;
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
 $('emf').onclick=function(){if(confirm('Forget this ear board? You can pair it (or another one) again after.'))fetch('/voice-set?forgetear=1')};
-var EAR='https://btltech1.github.io/btl-ear/',latest='';
-fetch(EAR+'version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){latest=j.version||''}).catch(function(){});
+var SITE='https://btltech1.github.io/btl-ear/',EAR=SITE,latest='',lat={std:'',bt:''};   // two editions: standard, and BabyTalk (versions start with bt-)
+fetch(SITE+'version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.std=j.version||''}).catch(function(){});
+fetch(SITE+'babytalk/version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.bt=j.version||''}).catch(function(){});
 $('eu').onclick=function(){var b=this,m=$('eum');b.disabled=true;m.textContent='Downloading...';
 fetch(EAR+'firmware/btl-ear-app.bin',{cache:'no-store'}).then(function(r){if(!r.ok)throw 'download failed';return r.blob()}).then(function(f){
 var d=new FormData();d.append('f',f,'btl-ear-app.bin');m.textContent='Sending to the bridge...';return fetch('/ear-update',{method:'POST',body:d})}).then(function(r){return r.text().then(function(t){if(!r.ok)throw t})})
@@ -2638,6 +2651,7 @@ function fw(j){var e=$('ev'),b=$('eu'),m=$('eum');
 if(j.upd>=1&&j.upd<=3){e.textContent=j.earver||'?';b.style.display='none';m.textContent=j.upd==1?'The ear is getting ready...':j.upd==2?'Sending to the ear: '+j.updpct+'%':'The ear is checking it...';return}
 if(j.updmsg&&(j.upd==4||j.upd==5))m.textContent=(j.upd==4?'Done: ':'Update failed: ')+j.updmsg;
 if(!j.earmac){e.textContent='-';b.style.display='none';return}
+if(j.earver){var bt=j.earver.indexOf('bt-')==0;EAR=SITE+(bt?'babytalk/':'');latest=bt?lat.bt:lat.std}
 if(!j.earver){e.textContent='unknown (press its record key to wake it; if it stays unknown, give the ear one USB install from btltech1.github.io/btl-ear to get updates here)';b.style.display='none';return}
 e.textContent=j.earver+(latest&&latest==j.earver?' (latest)':'');
 b.style.display=latest&&latest!=j.earver?'':'none';if(latest&&latest!=j.earver)b.textContent='Update the ear to '+latest;b.disabled=false}
@@ -2651,6 +2665,56 @@ $('emp').style.display=j.earmac||j.pairing>0?'none':'';$('emf').style.display=j.
 $('es').textContent=(j.status?'Last from the ear board: '+j.status+'. ':'')+(j.printer?'':'No printer connected.');
 fw(j);
 if(j.seq!=last){last=j.seq;$('vo').prepend(row(j))}}).catch(function(){}).then(function(){setTimeout(tick,1000)})}tick()})()</script>
+)HTML";
+
+// Compare page: what this bridge's ear and another bridge's ear heard, side by side, to compare two speech models
+// (for example the standard ear and the BabyTalk ear). The rows and marks are kept in this browser only.
+const char COMPARE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Compare two ears</b><br>
+<small>Pair one ear with this bridge and the other ear with a second bridge. Put the two mics side by side, hold <b>both</b> record keys and say it once. Each result lands in its own column. (To save labels, untick "Print what it hears" on both voice pages.)</small>
+<div style="margin-top:12px">Other bridge: <input id=ob placeholder="btl-printer-xxxx.local" style="width:230px"> <button id=obs type=button>Save</button></div>
+<div style="margin-top:12px">What you'll say <small>(optional: rows are marked right or wrong for you)</small><br><input id=ex style="width:300px" placeholder="for example: Vietnam"></div>
+<div id=sc style="margin-top:12px;font-size:15px"></div>
+<table style="width:100%;margin-top:10px;border-collapse:collapse;font-size:15px"><thead><tr><th style="text-align:left;width:22%">Said</th><th id=ha style="text-align:left">This bridge</th><th id=hb style="text-align:left">Other bridge</th></tr></thead><tbody id=tb></tbody></table>
+<small>Click a result to mark it right (&#10003;), wrong (&#10007;) or unmarked.</small>
+<div style="margin-top:12px"><button id=dl type=button>Download as CSV</button> <button id=cl type=button>Clear</button></div></div>
+<script>(function(){var $=function(i){return document.getElementById(i)},K='btlCompare',rows=[],seen=[-1,-1],info=[{},{}];
+try{rows=JSON.parse(localStorage.getItem(K)||'[]')}catch(e){}
+try{$('ob').value=localStorage.getItem(K+'Other')||''}catch(e){}
+function save(){try{localStorage.setItem(K,JSON.stringify(rows))}catch(e){}}
+function other(){var a=$('ob').value.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'');return a}
+$('obs').onclick=function(){try{localStorage.setItem(K+'Other',other())}catch(e){};seen[1]=-1};
+function norm(t){return String(t||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim()}
+function model(j){return !j.earver?'':j.earver.indexOf('bt-')==0?'BabyTalk':'O\u00eddo'}
+function add(k,j){var t=Date.now(),txt=j.text||'',r=null;
+for(var i=rows.length-1;i>=0&&t-rows[i].t<20000;i--)if(rows[i].v[k]==null&&rows[i].v[1-k]!=null){r=rows[i];break}
+if(!r){r={t:t,ex:$('ex').value.trim(),v:[null,null],m:[null,null]};rows.push(r)}
+r.v[k]=txt;if(r.ex)r.m[k]=norm(txt)==norm(r.ex);save();draw()}
+function cell(r,k){var d=document.createElement('td');d.style.cssText='padding:6px 4px;border-top:1px solid #444;cursor:pointer';
+if(r.v[k]==null){d.textContent='-';d.style.color='#888';return d}
+var m=r.m[k];d.textContent=(m===true?'\u2713 ':m===false?'\u2717 ':'')+(r.v[k]?'"'+r.v[k]+'"':'(nothing)');
+d.style.color=m===true?'#4c9':m===false?'#e66':'';
+d.onclick=function(){r.m[k]=r.m[k]===null?true:r.m[k]===true?false:null;save();draw()};return d}
+function draw(){var tb=$('tb');tb.textContent='';
+for(var i=rows.length-1;i>=0;i--){var r=rows[i],tr=document.createElement('tr'),a=document.createElement('td');
+a.style.cssText='padding:6px 4px;border-top:1px solid #444;color:#aaa';a.textContent=r.ex||'';tr.append(a,cell(r,0),cell(r,1));tb.append(tr)}
+var s=[0,0],n=[0,0],agree=0,both=0;rows.forEach(function(r){for(var k=0;k<2;k++)if(r.m[k]!==null){n[k]++;if(r.m[k])s[k]++}
+if(r.v[0]!=null&&r.v[1]!=null){both++;if(norm(r.v[0])==norm(r.v[1]))agree++}});
+function f(k){return n[k]?s[k]+' of '+n[k]+' right ('+Math.round(100*s[k]/n[k])+'%)':'nothing marked yet'}
+$('sc').textContent=rows.length?(name(0)+': '+f(0)+'  \u00b7  '+name(1)+': '+f(1)+'  \u00b7  same answer '+agree+' of '+both):''}
+function name(k){return model(info[k])||(k?'Other bridge':'This bridge')}
+function head(k,j,err){var h=$(k?'hb':'ha');h.textContent='';var b=document.createElement('div');b.textContent=err?(k?'Other bridge':'This bridge'):name(k);h.append(b);
+var s=document.createElement('small');s.style.fontWeight='400';
+s.textContent=err||((j.name||'')+(j.earver?' \u00b7 '+j.earver:'')+' \u00b7 '+(!j.earmac?'no ear paired':j.listening?'listening...':j.heard>=0&&j.heard<90?'ear connected':'ear paired'));h.append(s)}
+function poll(k){var u=k?other():'';if(k&&!u){head(1,null,'type its address above');return Promise.resolve()}
+return fetch((k?'http://'+u:'')+'/voice.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+info[k]=j;head(k,j);if(seen[k]<0||j.seq<seen[k]){seen[k]=j.seq;draw();return}   // first look, or the bridge restarted
+if(j.seq!=seen[k]){seen[k]=j.seq;add(k,j)}}).catch(function(){head(k,null,k?"can't reach it (is it on and on firmware 1.26.3 or newer?)":"can't reach this bridge")})}
+$('cl').onclick=function(){if(confirm('Clear all rows?')){rows=[];save();draw()}};
+$('dl').onclick=function(){function q(v){return '"'+String(v==null?'':v).replace(/"/g,'""')+'"'}
+var c=[['time','said',name(0),name(0)+' right',name(1),name(1)+' right'].map(q).join(',')];
+rows.forEach(function(r){c.push([new Date(r.t).toLocaleString(),r.ex,r.v[0],r.m[0]==null?'':r.m[0]?'yes':'no',r.v[1],r.m[1]==null?'':r.m[1]?'yes':'no'].map(q).join(','))});
+var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([c.join('\r\n')],{type:'text/csv'}));a.download='ear-compare.csv';document.body.append(a);a.click();a.remove()};
+draw();(function tick(){Promise.all([poll(0),poll(1)]).then(function(){setTimeout(tick,700)})})()})()</script>
 )HTML";
 
 void setup() {
@@ -2717,6 +2781,7 @@ void setup() {
   web.on("/set-lang", handleSetLang);
   web.on("/voice", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Voice labels (" + hostName + ")</title>"); h += "<p><a href=/>&larr; Back to the bridge</a></p>"; h += FPSTR(VOICE_PAGE); web.send(200, "text/html", h); });
   web.on("/voice.json", handleVoiceJson);
+  web.on("/compare", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Compare ears (" + hostName + ")</title>"); h += "<p><a href=/voice>&larr; Voice labels</a></p>"; h += FPSTR(COMPARE_PAGE); web.send(200, "text/html", h); });
   web.on("/voice-set", handleVoiceSet);
   web.on("/ear-update", HTTP_POST, handleEarUpdDone, handleEarUpdUpload);
   web.on("/share-done", handleShareDone);
@@ -2727,6 +2792,7 @@ void setup() {
   web.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   web.on("/favicon.ico", [] { web.send(204); });   // the page links its own icon; don't answer this with the home page
   web.onNotFound([] { web.sendHeader("Location", "/"); web.send(302); });
+  { const char *hk[] = {"Origin"}; web.collectHeaders(hk, 1); }   // for allowHomeOrigin()
   web.begin();
 }
 
