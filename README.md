@@ -61,6 +61,12 @@ Open **https://btltech1.github.io/esp32-label-printer-bridge** in Chrome or Edge
 3. Open the bridge's page: **http://btl-printer-XXXX.local**, where XXXX is unique to your board (don't know it? The next step, Add it to your computer, finds it for you; it's also in your router's device list, and in the Arduino Serial Monitor if you used Way 2), or just use its IP address. You'll see whether the printer is connected.
 4. In your router settings, give the bridge a **fixed IP address** (often called "DHCP reservation") so your computer can always find it.
 
+**Taking it on the road.** Under **Settings** on the bridge's page, save a **Travel Wi-Fi** too, such as your phone's
+hotspot (2.4 GHz; on iPhone, turn on Maximize Compatibility). When the home Wi-Fi isn't around, the bridge joins the
+travel one, so order labels keep printing wherever you set up the printer. Every 5 minutes it looks for the home
+Wi-Fi again and switches back once it's in range. Keep the phone's hotspot on: some phones turn it off when nothing
+has been connected for a while.
+
 ## Find your bridge's page
 
 The bridge has its own page in your browser. It's where you save fliers, see the status and update the bridge.

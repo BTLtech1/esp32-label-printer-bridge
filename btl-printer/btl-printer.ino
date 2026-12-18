@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.26.4"
+#define FIRMWARE_VERSION "1.27.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -65,6 +65,8 @@ bool improvConnect(const char *ssid, const char *password) {
 // ---------------------------------------------------------------- settings
 Preferences prefs;
 String cfgSsid, cfgPass, cfgQueueUrl, cfgQueueToken;
+String cfgTravelSsid, cfgTravelPass;   // optional second network (a phone hotspot), used when the home Wi-Fi isn't around
+bool onTravelWifi = false;
 String cfgLang = "zpl";  // printer language for queued picture labels: "zpl" or "tspl"
 bool cfgOffNotice = true;  // print a notice label when orders can't come through for 2 hours
 
@@ -72,6 +74,8 @@ void loadSettings() {
   prefs.begin("bridge", true);
   cfgSsid = prefs.getString("ssid", "");
   cfgPass = prefs.getString("pass", "");
+  cfgTravelSsid = prefs.getString("tssid", "");
+  cfgTravelPass = prefs.getString("tpass", "");
   cfgQueueUrl = prefs.getString("qurl", "");
   cfgQueueToken = prefs.getString("qtok", "");
   cfgLang = prefs.getString("lang", "zpl");
@@ -83,6 +87,8 @@ void saveSettings() {
   prefs.begin("bridge", false);
   prefs.putString("ssid", cfgSsid);
   prefs.putString("pass", cfgPass);
+  prefs.putString("tssid", cfgTravelSsid);
+  prefs.putString("tpass", cfgTravelPass);
   prefs.putString("lang", cfgLang);
   prefs.putString("qurl", cfgQueueUrl);
   prefs.putString("qtok", cfgQueueToken);
@@ -194,6 +200,7 @@ void logEvent(const String &s) {
   Serial.println(s);
   String t = s;
   if (cfgSsid.length()) t.replace(cfgSsid, "(Wi-Fi name)");
+  if (cfgTravelSsid.length()) t.replace(cfgTravelSsid, "(travel Wi-Fi name)");
   logNote(t.c_str());
 }
 
@@ -1524,7 +1531,7 @@ String statusHtml() {
      : printerTrouble ? "<span class=bad>stopped responding</span> " + htmlEsc(printerName) + "<br><small>The last print didn't get through. Turn the printer off and on, then try again. A shorter USB cable often fixes this too. "
                         "If it keeps happening, the printer probably needs 5 V from the board (bridge the USB-OTG pads) or a different cable. The Troubleshooting log below has details.</small>"
      : "<span class=ok>connected</span> " + htmlEsc(printerName);
-  h += "<br><b>Wi-Fi:</b> " + (setupMode ? String("setup mode") : htmlEsc(cfgSsid) + " &middot; " + WiFi.localIP().toString() + " &middot; " + hostName + ".local");
+  h += "<br><b>Wi-Fi:</b> " + (setupMode ? String("setup mode") : htmlEsc(onTravelWifi ? cfgTravelSsid : cfgSsid) + (onTravelWifi ? " (travel Wi-Fi)" : "") + " &middot; " + WiFi.localIP().toString() + " &middot; " + hostName + ".local");
   h += "<br><b>Jobs printed:</b> " + String(jobsPrinted) + "<br><b>Last event:</b> " + htmlEsc(lastEvent);
   if (jobLeft)
     h += "<br><b class=ok>Printing " + htmlEsc(flierLabel(jobFlier)) + ": " + String(jobDone) + " done, " + String(jobLeft) + " to go</b> "
@@ -1920,6 +1927,10 @@ void handleRoot() {
   h += "<div class=card><form method=post action=/save><b>Settings</b>"
        "<label>Wi-Fi name</label><input name=ssid value=\"" + htmlEsc(cfgSsid) + "\" required>"
        "<label>Wi-Fi password</label><input name=pass type=password placeholder=\"(unchanged)\">"
+       "<label>Travel Wi-Fi name <small>(optional, for example your phone's hotspot)</small></label><input name=tssid value=\"" + htmlEsc(cfgTravelSsid) + "\" autocomplete=off>"
+       "<label>Travel Wi-Fi password</label><input name=tpass type=password placeholder=\"" + String(cfgTravelPass.length() ? "(unchanged)" : "") + "\">"
+       "<small>Take the bridge and printer on the road: when your home Wi-Fi isn't around, the bridge joins this one instead, "
+       "and order labels keep coming through. It switches back by itself when it's home again. Clear the name to stop using it.</small>"
        "<label>Print queue URL <small>(optional)</small></label><input name=qurl value=\"" + htmlEsc(cfgQueueUrl) + "\" placeholder=\"https://.../print\">"
        + (cfgQueueUrl.endsWith("/print") ? "<small><a href=\"" + htmlEsc(cfgQueueUrl.substring(0, cfgQueueUrl.length() - 6)) + "/admin\" target=_blank rel=noopener>Open the Label Autopilot settings page</a></small>" : String("")) +
        "<label>Queue token <small>(optional)</small></label><input name=qtok type=password placeholder=\"" + String(cfgQueueToken.length() ? "(unchanged)" : "") + "\">"
@@ -1943,6 +1954,13 @@ void handleRoot() {
 void handleSave() {
   cfgSsid = web.arg("ssid");
   if (web.arg("pass").length()) cfgPass = web.arg("pass");
+  if (web.hasArg("tssid")) {
+    String t = web.arg("tssid"); t.trim();
+    if (t != cfgTravelSsid) cfgTravelPass = "";   // a different network: its old password doesn't apply
+    cfgTravelSsid = t;
+    if (web.arg("tpass").length()) cfgTravelPass = web.arg("tpass");
+    if (!cfgTravelSsid.length()) cfgTravelPass = "";
+  }
   cfgQueueUrl = web.arg("qurl"); cfgQueueUrl.trim();
   while (cfgQueueUrl.endsWith("/")) cfgQueueUrl.remove(cfgQueueUrl.length() - 1);
   if (web.arg("qtok").length()) cfgQueueToken = web.arg("qtok");
@@ -2152,22 +2170,60 @@ void startSetupMode() {
   logEvent(String("Setup mode: join Wi-Fi '") + SETUP_AP_NAME + "' and open http://" + WiFi.softAPIP().toString());
 }
 
+// Joins one network, keeping the buttons working while it connects (saved fliers don't need Wi-Fi).
+static bool joinWifi(const String &ssid, const String &pass) {
+  WiFi.disconnect();
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { serviceButtons(); serviceFlierJob(); updateLed(); delay(10); }
+  return WiFi.status() == WL_CONNECTED;
+}
+
 void startWifi() {
   if (cfgSsid.isEmpty()) { startSetupMode(); return; }
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(hostName.c_str());
-  WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
-  uint32_t t0 = millis();
-  // Saved fliers don't need Wi-Fi, so keep the buttons working while it connects.
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { serviceButtons(); serviceFlierJob(); updateLed(); delay(10); }
-  if (WiFi.status() != WL_CONNECTED) { logEvent("Couldn't join " + cfgSsid); setupFromFail = true; startSetupMode(); return; }
+  bool homeSeen = true, travelSeen = false;
+  if (cfgTravelSsid.length()) {   // a quick look around (about 2 s), so away from home it doesn't wait 20 s for the home Wi-Fi
+    int n = WiFi.scanNetworks();
+    if (n > 0) {
+      homeSeen = false;
+      for (int i = 0; i < n; i++) { if (WiFi.SSID(i) == cfgSsid) homeSeen = true; if (WiFi.SSID(i) == cfgTravelSsid) travelSeen = true; }
+    }
+    WiFi.scanDelete();
+  }
+  onTravelWifi = false;
+  bool ok = false;
+  if (homeSeen || !travelSeen) ok = joinWifi(cfgSsid, cfgPass);   // a hidden home network doesn't show in the scan: still try it
+  if (!ok && cfgTravelSsid.length()) {
+    if (homeSeen) logEvent("Couldn't join " + cfgSsid + ": trying the travel Wi-Fi");
+    ok = onTravelWifi = joinWifi(cfgTravelSsid, cfgTravelPass);
+  }
+  if (!ok) {
+    logEvent("Couldn't join " + cfgSsid + (cfgTravelSsid.length() ? " or the travel Wi-Fi" : ""));
+    setupFromFail = true; startSetupMode(); return;
+  }
   WiFi.setSleep(false);  // keeps network printing responsive
   MDNS.begin(hostName.c_str());
   MDNS.setInstanceName(hostName.c_str());
   MDNS.addService("http", "tcp", 80);
   MDNS.addService("pdl-datastream", "tcp", RAW_PRINT_PORT);
   rawServer.begin();
-  logEvent("Wi-Fi connected: " + WiFi.localIP().toString());
+  logEvent(String(onTravelWifi ? "Travel Wi-Fi" : "Wi-Fi") + " connected: " + WiFi.localIP().toString());
+}
+
+// On the travel Wi-Fi (often a phone's data): every 5 minutes, look for the home Wi-Fi, and go back to it
+// once it's in range. The look is a background scan; it waits while a label is printing.
+void serviceTravelWifi() {
+  if (!onTravelWifi) return;
+  static uint32_t scanAt = 0;
+  int n = WiFi.scanComplete();
+  if (n >= 0) {
+    bool home = false;
+    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == cfgSsid) home = true;
+    WiFi.scanDelete();
+    if (home && !jobLeft) { logEvent("Home Wi-Fi is in range again: restarting to join it"); serviceLogFile(true); delay(500); ESP.restart(); }
+  } else if (n == WIFI_SCAN_FAILED && millis() - scanAt > 5 * 60000UL && !jobLeft) { scanAt = millis(); WiFi.scanNetworks(true); }
 }
 
 // ---------------------------------------------------------------- main
@@ -2249,9 +2305,9 @@ void serviceSetupRetry() {
     int n = WiFi.scanComplete();
     if (n >= 0) {
       bool home = false;
-      for (int i = 0; i < n; i++) if (WiFi.SSID(i) == cfgSsid) home = true;
+      for (int i = 0; i < n; i++) if (WiFi.SSID(i) == cfgSsid || (cfgTravelSsid.length() && WiFi.SSID(i) == cfgTravelSsid)) home = true;
       WiFi.scanDelete();
-      if (home) restartToRecover("Home Wi-Fi is in range again: restarting to join it", off);
+      if (home) restartToRecover("A saved Wi-Fi is in range again: restarting to join it", off);
     } else if (n == WIFI_SCAN_FAILED && millis() - scanAt > 5 * 60000UL) { scanAt = millis(); WiFi.scanNetworks(true); }
     return;
   }
@@ -2812,6 +2868,7 @@ void loop() {
     at("reprinting"); serviceReprint();
     at("checking the order queue"); pollQueue();
     at("checking it's online"); serviceHealth();
+    at("looking for the home Wi-Fi"); serviceTravelWifi();
     at("idle");
     if (WiFi.status() != WL_CONNECTED) { static uint32_t lastTry = 0; if (millis() - lastTry > 30000) { lastTry = millis(); WiFi.reconnect(); } }
   }
