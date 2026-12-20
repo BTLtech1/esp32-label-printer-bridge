@@ -137,6 +137,11 @@ hotspot). Hold the ear board's BOOT button, say the label, let go.
 2. Switch the ear board on within 5 minutes. The voice page shows "paired".
 3. Set the label size there. Each label prints the words as big as they fit.
 
+With more than one ear board, give each a name on the voice page (**Name this ear**, for example "Kitchen
+ear"): it shows next to the board's address, on the main page and on the Compare page. The bridge remembers the
+name for that board even after **Forget**. The page also says which kind of ear it is (plain wiring or the
+Waveshare audio board, standard or BabyTalk speech model).
+
 The voice page also shows the ear's firmware version, with an **Update the ear** button when a newer one is
 out: the bridge passes the update to the ear over the air, so the ear never needs your Wi-Fi.
 

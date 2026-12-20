@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.27.2"
+#define FIRMWARE_VERSION "1.27.3"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -725,6 +725,7 @@ void serviceButtons() {
 
 extern bool setupMode;
 extern bool earListening, earSeen, earPaired;   // voice labels: the ear board's BOOT is held / it has talked / it's paired
+extern String earName;                          // the paired ear board's nickname ("Kitchen ear"), empty = none
 bool earActive();
 void updateLed() {
   const uint8_t L = LED_BRIGHTNESS;
@@ -1886,6 +1887,7 @@ void handleRoot() {
          "(the bridge remembers it for this printer)</small></div>";
     if (earPaired || earSeen)
       h += "<div class=card><b>Voice labels</b> <small>" + String(earListening ? "listening..." : earActive() ? "ear board connected" : "ear board paired") +
+           (earName.length() ? " (" + htmlEsc(earName) + ")" : String("")) +
            ". Hold its record key (or BOOT), say the label, let go. <a href=/voice>Voice page</a></small></div>";
     else   // always findable: pairing an ear starts on the voice page
       h += "<div class=card><b>Voice labels</b> <small>Say a label and it prints, with a BTL Ear board. "
@@ -2493,6 +2495,30 @@ static QueueHandle_t earQ = nullptr;
 static uint8_t earMac[6]; bool earPaired = false; static uint32_t earStrangerLog = 0, earPairUntil = 0;
 static String earLine;
 String earMacText() { char b[20]; snprintf(b, sizeof b, "%02X:%02X:%02X:%02X:%02X:%02X", earMac[0], earMac[1], earMac[2], earMac[3], earMac[4], earMac[5]); return earPaired ? String(b) : String(""); }
+// A nickname for each ear board ("Kitchen ear"), so two boards can be told apart. Kept under the board's address
+// in its own settings area, so it survives Forget and comes back when that board is paired again.
+String earName;
+static String earNameKey() { char b[16]; snprintf(b, sizeof b, "%02x%02x%02x%02x%02x%02x", earMac[0], earMac[1], earMac[2], earMac[3], earMac[4], earMac[5]); return String(b); }
+static void earNameLoad() { earName = ""; if (!earPaired) return; Preferences p; p.begin("earnames", false); earName = p.getString(earNameKey().c_str(), ""); p.end(); }
+static void earNameSave(const String &typed) {
+  if (!earPaired) return;
+  String n; for (char ch : typed) if ((uint8_t)ch >= 0x20 && ch != 0x7f) n += ch;   // no control characters
+  n.trim();
+  if (n.length() > 24) {   // 24 bytes at most, cut between characters (not inside an accented letter or emoji)
+    n = n.substring(0, 24);
+    while (n.length() && ((uint8_t)n[n.length() - 1] & 0xC0) == 0x80) n.remove(n.length() - 1);
+    if (n.length() && (uint8_t)n[n.length() - 1] >= 0xC0) n.remove(n.length() - 1);
+    n.trim();
+  }
+  if (n == earName) return;
+  earName = n;
+  Preferences p; p.begin("earnames", false);
+  if (n.length()) p.putString(earNameKey().c_str(), n); else p.remove(earNameKey().c_str());
+  p.end();
+  logEvent(n.length() ? "Voice: ear board " + earMacText() + " named \"" + n + "\"" : "Voice: ear board " + earMacText() + " has no name now");
+}
+// "Kitchen ear (AA:BB:..)" or just the address
+static String earLabel() { return earName.length() ? earName + " (" + earMacText() + ")" : earMacText(); }
 static void onEarNow(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   if (!earQ || len < 4 || memcmp(data, "BTL", 3)) return;
   EarMsg m; memcpy(m.mac, info->src_addr, 6); m.len = len > 250 ? 250 : len; memcpy(m.d, data, m.len); m.d[m.len] = 0;
@@ -2600,14 +2626,16 @@ void startEarLink() {
   Serial1.begin(115200, SERIAL_8N1, EAR_RX_PIN, -1);   // the wired ear board's text
   Preferences p; p.begin("bridge", true); earPaired = p.getBytes("earmac", earMac, 6) == 6;
   cfgVoicePrint = p.getBool("vprint", true); cfgVoiceFlip = p.getBool("vflip", false); cfgVoiceDigits = p.getBool("vdigits", true); cfgVoiceW = p.getFloat("vw", 1.0f); cfgVoiceH = p.getFloat("vh", 1.0f); p.end();
+  earNameLoad();
   if (esp_now_init() != ESP_OK) { logNote("Voice: the over-the-air ear link didn't start"); return; }
   earQ = xQueueCreate(8, sizeof(EarMsg));
   esp_now_register_recv_cb(onEarNow);
-  if (earPaired) logNote(("Voice: listening for the ear board " + earMacText()).c_str());
+  if (earPaired) logNote(("Voice: listening for the ear board " + earLabel()).c_str());
 }
 void forgetEar() {
   if (earPaired && esp_now_is_peer_exist(earMac)) esp_now_del_peer(earMac);
-  earPaired = false; earSeen = false; earHeardAt = 0; earStatus = "";
+  earPaired = false; earSeen = false; earHeardAt = 0; earStatus = ""; earName = "";
+  earVersion = "";   // the next ear may be another edition: don't show (or update with) the old one's version
   Preferences p; p.begin("bridge", false); p.remove("earmac"); p.end();
   logEvent("Voice: ear board forgotten");
 }
@@ -2617,10 +2645,11 @@ static void earNowService() {
     if (!earPaired && !memcmp(m.d, "BTLH", 4) && earPairUntil && millis() < earPairUntil) {
       memcpy(earMac, m.mac, 6); earPaired = true; earPairUntil = 0;
       Preferences p; p.begin("bridge", false); p.putBytes("earmac", earMac, 6); p.end();
-      logEvent("Voice: paired with the ear board " + earMacText());
+      earNameLoad();   // a board named before gets its name back
+      logEvent("Voice: paired with the ear board " + earLabel());
     }
     if (!earPaired || memcmp(m.mac, earMac, 6)) {
-      if (earPaired && millis() - earStrangerLog > 600000) { earStrangerLog = millis(); logEvent("Voice: ignored another ear board (this bridge is paired with " + earMacText() + ")"); }
+      if (earPaired && millis() - earStrangerLog > 600000) { earStrangerLog = millis(); logEvent("Voice: ignored another ear board (this bridge is paired with " + earLabel() + ")"); }
       continue;
     }
     earHeardAt = millis();
@@ -2671,7 +2700,7 @@ void handleVoiceJson() {
   String j = "{\"seq\":" + String(voiceSeq) + ",\"text\":\"" + jsonEsc(voiceText) + "\",\"note\":\"" + jsonEsc(voiceNote) + "\",\"printed\":" + (voicePrinted ? "true" : "false") +
              ",\"listening\":" + (earListening ? "true" : "false") + ",\"ear\":" + (earSeen ? "true" : "false") + ",\"by\":\"" + jsonEsc(voiceBy) + "\"" +
              ",\"print\":" + (cfgVoicePrint ? "true" : "false") + ",\"flip\":" + (cfgVoiceFlip ? "true" : "false") + ",\"digits\":" + (cfgVoiceDigits ? "true" : "false") + ",\"w\":" + String(cfgVoiceW, 2) + ",\"h\":" + String(cfgVoiceH, 2) + ",\"printer\":" + (printerReady ? "true" : "false") +
-             ",\"earmac\":\"" + earMacText() + "\",\"pairing\":" + String(earPairUntil > millis() ? (earPairUntil - millis()) / 1000 : 0) +
+             ",\"earmac\":\"" + earMacText() + "\",\"earname\":\"" + jsonEsc(earName) + "\",\"pairing\":" + String(earPairUntil > millis() ? (earPairUntil - millis()) / 1000 : 0) +
              ",\"status\":\"" + jsonEsc(earStatus) + "\",\"heard\":" + String(earHeardAt ? (millis() - earHeardAt) / 1000 : -1) +
              ",\"name\":\"" + jsonEsc(hostName) + "\",\"earver\":\"" + jsonEsc(earVersion) + "\",\"upd\":" + String(earUpdState) + ",\"updmsg\":\"" + jsonEsc(earUpdMsg) + "\",\"updpct\":" +
              String(earUpdSize ? (int)(100ULL * earUpdOff / earUpdSize) : 0) + "}";
@@ -2685,6 +2714,7 @@ void handleVoiceSet() {
   if (web.hasArg("w")) { float v = web.arg("w").toFloat(); if (v >= 0.4f && v <= 4.1f) { cfgVoiceW = v; p.putFloat("vw", v); } }
   if (web.hasArg("h")) { float v = web.arg("h").toFloat(); if (v >= 0.4f && v <= 12.0f) { cfgVoiceH = v; p.putFloat("vh", v); } }
   p.end();
+  if (web.hasArg("earname")) earNameSave(web.arg("earname"));
   if (web.hasArg("forgetear")) forgetEar();
   if (web.hasArg("pair") && !earPaired) { earPairUntil = millis() + 5 * 60000UL; logEvent("Voice: pairing on for 5 minutes: switch the ear board on"); }
   web.send(200, "text/plain", "ok");
@@ -2693,11 +2723,13 @@ void handleVoiceSet() {
 const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <small>(needs an ear board: see <a href="https://github.com/BTLtech1/esp32-label-printer-bridge#voice-labels-optional" target=_blank>how to make one</a>)</small><br>
 <small>Hold the ear board's record key (or <b>BOOT</b>), say the label, let go. What it heard shows here, and it prints at the label size below.</small>
 <div style="margin-top:12px">Ear board: <span id=em>checking...</span> <button id=emp type=button style="display:none">Pair</button> <button id=emf type=button style="display:none">Forget</button><br><small id=es></small></div>
+<div id=enr style="margin-top:8px;display:none">Name this ear <input id=en maxlength=24 placeholder="for example: Kitchen ear" style="width:200px"> <button id=ens type=button>Save</button> <small id=enm></small><br><small id=ek></small></div>
 <label style="display:block;margin-top:12px;font-weight:400"><input type=checkbox id=vp> Print what it hears</label>
 <label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vf> Flip labels upside down (so they come out readable)</label>
 <label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vd> Write numbers as digits (12, not twelve)</label>
 <div style="margin-top:10px">Label <input id=vw type=number step=0.25 min=0.5 max=4 style="width:70px"> &times; <input id=vh type=number step=0.25 min=0.5 max=12 style="width:70px"> in <small id=vs></small></div>
 <div style="margin-top:12px">Ear firmware: <span id=ev>checking...</span> <button id=eu type=button style="display:none">Update the ear</button> <small id=eum></small></div>
+<div style="margin-top:8px"><small>To change the ear's speech model, plug the ear into a computer by USB and install from <a href="https://btltech1.github.io/btl-ear/" target=_blank>the standard ear page</a> or <a href="https://btltech1.github.io/btl-ear/babytalk/" target=_blank>the BabyTalk ear page</a>. <span id=sm></span>(Update the ear, above, keeps the model it has.)</small></div>
 <div style="margin-top:12px"><small><a href=/compare>Compare two ears</a> (two speech models side by side)</small></div>
 <div id=vo style="margin-top:12px;font-size:15px"></div></div>
 <script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true;
@@ -2707,7 +2739,11 @@ $('vd').onchange=function(){fetch('/voice-set?digits='+(this.checked?1:0))};
 function sz(){fetch('/voice-set?w='+$('vw').value+'&h='+$('vh').value).then(function(){$('vs').textContent='saved'})}
 $('vw').onchange=sz;$('vh').onchange=sz;
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
-$('emf').onclick=function(){if(confirm('Forget this ear board? You can pair it (or another one) again after.'))fetch('/voice-set?forgetear=1')};
+$('emf').onclick=function(){if(confirm('Forget this ear board? You can pair it (or another one) again after. Its name is kept.'))fetch('/voice-set?forgetear=1')};
+var shown=null;   // the ear (address and name) the name box was last filled for: it isn't refilled while you type
+$('ens').onclick=function(){var m=$('enm');m.textContent='';fetch('/voice-set?earname='+encodeURIComponent($('en').value.trim())).then(function(r){if(!r.ok)throw 0;shown=null;$('en').blur();m.textContent='saved'}).catch(function(){m.textContent="couldn't save: is the bridge reachable?"})};
+$('en').onkeydown=function(e){if(e.key=='Enter')$('ens').click()};$('en').oninput=function(){$('enm').textContent=''};
+function kind(v){if(!v)return '';var w=v.indexOf('btws-')==0||v.indexOf('ws-')==0,b=v.indexOf('bt')==0;return 'This one is the '+(w?'Waveshare audio board':'plain-wiring')+' kind, '+(b?'BabyTalk':'standard')+' speech model.'}
 var SITE='https://btltech1.github.io/btl-ear/',EAR=SITE,FILE='btl-ear-app.bin',latest='',lat={std:'',ows:'',bt:'',ws:''};   // editions: standard; standard on the Waveshare audio board (ws-); BabyTalk (bt-); BabyTalk on the Waveshare board (btws-)
 fetch(SITE+'version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.std=j.version||'';lat.ows=j.ws||''}).catch(function(){});
 fetch(SITE+'babytalk/version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.bt=j.version||'';lat.ws=j.ws||''}).catch(function(){});
@@ -2728,8 +2764,11 @@ var b=document.createElement('b');b.textContent=j.text?'"'+j.text+'"':'(nothing)
 var s=document.createElement('small');s.textContent=(j.by?' ('+j.by+')':'')+(j.printed?', printed.':'.')+(j.note?' '+j.note:'');d.append(s);return d}
 function tick(){fetch('/voice.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
 if(first){first=false;$('vp').checked=j.print;$('vf').checked=j.flip;$('vd').checked=j.digits;$('vw').value=j.w;$('vh').value=j.h;last=j.seq}
-$('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+' ('+j.earmac+')':j.pairing>0?'pairing: make sure the ear board is switched on ('+j.pairing+' s left)':'not paired';
+$('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+(j.earname?': '+j.earname:'')+' ('+j.earmac+')':j.pairing>0?'pairing: make sure the ear board is switched on ('+j.pairing+' s left)':'not paired';
 $('emp').style.display=j.earmac||j.pairing>0?'none':'';$('emf').style.display=j.earmac?'':'none';
+$('enr').style.display=j.earmac?'':'none';$('ek').textContent=j.earmac?kind(j.earver):'';
+$('sm').textContent=j.earmac&&j.earver?'This ear has the '+(j.earver.indexOf('bt')==0?'BabyTalk':'standard')+' one now. ':'';
+var key=j.earmac+'|'+(j.earname||'');if(j.earmac&&key!=shown&&document.activeElement!=$('en')){shown=key;$('en').value=j.earname||''}
 $('es').textContent=(j.status?'Last from the ear board: '+j.status+'. ':'')+(j.printer?'':'No printer connected.');
 fw(j);
 if(j.seq!=last){last=j.seq;$('vo').prepend(row(j))}}).catch(function(){}).then(function(){setTimeout(tick,1000)})}tick()})()</script>
@@ -2772,7 +2811,7 @@ $('sc').textContent=rows.length?(name(0)+': '+f(0)+'  \u00b7  '+name(1)+': '+f(1
 function name(k){return model(info[k])||(k?'Other bridge':'This bridge')}
 function head(k,j,err){var h=$(k?'hb':'ha');h.textContent='';var b=document.createElement('div');b.textContent=err?(k?'Other bridge':'This bridge'):name(k);h.append(b);
 var s=document.createElement('small');s.style.fontWeight='400';
-s.textContent=err||((j.name||'')+(j.earver?' \u00b7 '+j.earver:'')+' \u00b7 '+(!j.earmac?'no ear paired':j.listening?'listening...':j.heard>=0&&j.heard<90?'ear connected':'ear paired'));h.append(s)}
+s.textContent=err||((j.name||'')+(j.earname?' \u00b7 '+j.earname:'')+(j.earver?' \u00b7 '+j.earver:'')+' \u00b7 '+(!j.earmac?'no ear paired':j.listening?'listening...':j.heard>=0&&j.heard<90?'ear connected':'ear paired'));h.append(s)}
 function poll(k){var u=k?other():'';if(k&&!u){head(1,null,'type its address above');return Promise.resolve()}
 return fetch((k?'http://'+u:'')+'/voice.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
 info[k]=j;head(k,j);if(seen[k]<0||j.seq<seen[k]){seen[k]=j.seq;draw();return}   // first look, or the bridge restarted
