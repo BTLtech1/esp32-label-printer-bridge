@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.27.1"
+#define FIRMWARE_VERSION "1.27.2"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1237,6 +1237,7 @@ const char FILE_TOOL[] PROGMEM = R"HTML(<div class=card><b id=ue>Print a file</b
 <div id=ux hidden><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">
 <span>Label</span><input id=uw type=number step=0.1 min=0.5 value=4 style=width:70px><span>&times;</span><input id=uh type=number step=0.1 min=0.5 value=6 style=width:70px><span>in</span>
 <select id=ud style="padding:9px;border-radius:8px" title="Printer resolution"><option value=203>203 dpi</option><option value=300>300 dpi</option></select></div>
+<small id=uq style="display:block;margin-top:6px;color:#f0b030"></small>
 <div id=ua style="display:none;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px"><span>Save as</span><select id=us style="padding:9px;border-radius:8px"></select>
 <input id=un placeholder="Name" maxlength=30 style="flex:1;min-width:120px"></div>
 <div style="display:flex;gap:8px;align-items:center;margin-top:8px"><span>Darkness</span><input id=ut type=range min=60 max=230 value=160 style="width:140px;padding:0"></div>
@@ -1262,12 +1263,20 @@ function slots(){fetch('/fliers.json',{cache:'no-store'}).then(function(r){retur
 j.fliers.forEach(function(f){have[f.n]=f});for(var n=1;n<=7;n++){var o=document.createElement('option');o.value=n;o.textContent='Flier '+n+(have[n]?' (replaces '+(have[n].name||'what\'s there')+')':' (empty)');s.appendChild(o)}
 for(n=1;n<=7;n++)if(!have[n]){s.value=n;break}if(window.btlUslot)s.value=window.btlUslot})}
 function size(){var dpi=+$('ud').value;return{dpi:dpi,W:Math.ceil(Math.round((parseFloat($('uw').value)||4)*dpi)/8)*8,H:Math.round((parseFloat($('uh').value)||6)*dpi)}}
+function shape(){var q=$('uq'),s=SRC[0];if(!q)return;q.textContent='';if(!s)return;   // a picture much squarer or longer than the label: say so
+var sw=s.naturalWidth||s.width,sh=s.naturalHeight||s.height,lw=parseFloat($('uw').value)||4,lh=parseFloat($('uh').value)||6;if(!sw||!sh)return;
+var r=(sw/sh)/(lw/lh);if(r>1.4||r<1/1.4)q.textContent='This '+(Math.abs(sw-sh)<sw*0.1?'picture is square':'picture is a different shape')+' but the label is '+lw+' \u00d7 '+lh+' in: check the Label size.'}
+// A picture that says how big it is (a PNG's or JPEG's dots per inch, 150 or more): fill in the label size from it
+function dpiOf(f){return f.slice(0,65536).arrayBuffer().then(function(a){var d=new DataView(a),n=a.byteLength;
+if(n>24&&d.getUint32(0)==0x89504E47){for(var o=8;o+12<=n;){var len=d.getUint32(o),t=String.fromCharCode(d.getUint8(o+4),d.getUint8(o+5),d.getUint8(o+6),d.getUint8(o+7));
+if(t=='pHYs'&&o+17<=n)return d.getUint8(o+16)==1?d.getUint32(o+8)*0.0254:0;if(t=='IDAT')return 0;o+=12+len}return 0}
+if(n>18&&d.getUint16(0)==0xFFD8&&d.getUint32(6)==0x4A464946){var u=d.getUint8(13),x=d.getUint16(14);return u==1?x:u==2?x*2.54:0}return 0}).catch(function(){return 0})}
 function draw(){var z=size(),g=$('ug');g.textContent='';SRC.forEach(function(src){var c=document.createElement('canvas');c.width=z.W;c.height=z.H;
 var x=c.getContext('2d'),sw=src.width,sh=src.height,rot=(sw>sh)!=(z.W>z.H);x.fillStyle='#fff';x.fillRect(0,0,z.W,z.H);x.save();
 if(rot){x.translate(z.W,0);x.rotate(Math.PI/2)}var aw=rot?z.H:z.W,ah=rot?z.W:z.H,k=Math.min(aw/sw,ah/sh);
 x.drawImage(src,(aw-sw*k)/2,(ah-sh*k)/2,sw*k,sh*k);x.restore();var d=x.getImageData(0,0,z.W,z.H),a=d.data,t=+$('ut').value;
 for(var i=0;i<a.length;i+=4){var v=(a[i]*77+a[i+1]*150+a[i+2]*29)>>8<t?0:255;a[i]=a[i+1]=a[i+2]=v;a[i+3]=255}x.putImageData(d,0,0);
-c.style.cssText='width:100%;border:1px solid #ccc;border-radius:4px;background:#fff';g.appendChild(c)})}
+c.style.cssText='width:100%;border:1px solid #ccc;border-radius:4px;background:#fff';g.appendChild(c)});shape()}
 function save(){['w','h','d'].forEach(function(k){st(k,$('u'+k).value)});draw()}
 ['uw','uh','ud','ut'].forEach(function(i){$(i).addEventListener('input',save)});
 $('uf').onchange=function(){var f=this.files[0];if(!f)return;$('um').textContent='Opening '+f.name+'...';SRC=[];
@@ -1275,8 +1284,11 @@ if(!$('un').value)$('un').value=f.name.replace(/\.[^.]+$/,'').slice(0,30);
 var go=/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name)?libs().then(function(){return f.arrayBuffer()}).then(function(b){return pdfjsLib.getDocument({data:new Uint8Array(b)}).promise}).then(function(doc){
 var i=1;function next(){if(i>doc.numPages||i>20)return;return doc.getPage(i).then(function(pg){var v1=pg.getViewport({scale:1}),vp=pg.getViewport({scale:1800/Math.max(v1.width,v1.height)}),c=document.createElement('canvas');
 c.width=Math.round(vp.width);c.height=Math.round(vp.height);return pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise.then(function(){SRC.push(c);i++;return next()})})}return next()})
-:new Promise(function(ok,no){var im=new Image();im.onload=function(){SRC.push(im);ok()};im.onerror=no;im.src=URL.createObjectURL(f)});
-go.then(function(){$('ux').hidden=false;slots();draw();$('um').textContent=SRC.length+' label'+(SRC.length>1?'s':'')+' from '+f.name+'. Check the preview, then press '+(window.btlUslot?'Save flier.':'Print now.');var go2=$(window.btlUslot?'uv':'up');go2.scrollIntoView({behavior:'smooth',block:'center'});go2.focus({preventScroll:true})}).catch(function(){$('um').textContent='Could not open that file'+(window.pdfjsLib||!/pdf/i.test(f.name)?'':' (the PDF reader needs internet on this computer)')+'.'})};
+:new Promise(function(ok,no){var im=new Image();im.onload=function(){SRC.push(im);ok()};im.onerror=no;im.src=URL.createObjectURL(f)}).then(function(){return dpiOf(f)}).then(function(dpi){
+if(dpi<150||dpi>1200)return;var im=SRC[0],w=im.naturalWidth/dpi,h=im.naturalHeight/dpi;if(w<0.5||h<0.5||w>12||h>12)return;
+var r=function(v){return String(Math.round(v*100)/100)};$('uw').value=r(w);$('uh').value=r(h);if(Math.abs(dpi-203)<2)$('ud').value='203';else if(Math.abs(dpi-300)<2)$('ud').value='300';
+['w','h','d'].forEach(function(k){st(k,$('u'+k).value)});SRC.sized=r(w)+' \u00d7 '+r(h)+' in'});
+go.then(function(){$('ux').hidden=false;slots();draw();$('um').textContent=SRC.length+' label'+(SRC.length>1?'s':'')+' from '+f.name+(SRC.sized?' (label size '+SRC.sized+', from the picture)':'')+'. Check the preview, then press '+(window.btlUslot?'Save flier.':'Print now.');var go2=$(window.btlUslot?'uv':'up');go2.scrollIntoView({behavior:'smooth',block:'center'});go2.focus({preventScroll:true})}).catch(function(){$('um').textContent='Could not open that file'+(window.pdfjsLib||!/pdf/i.test(f.name)?'':' (the PDF reader needs internet on this computer)')+'.'})};
 function job(){var z=size(),W=z.W,H=z.H,bpr=W/8,B=32,zpl=(META.lang||'zpl')!='tspl',out=[],mm=function(v){return(v*25.4).toFixed(1)};
 if(zpl)out.push('^XA^SZ2^JMA^MCY^PMN^PW'+W+'^MNW^LL'+H+'~JSN^JZY^LH0,0^LRN^XZ');
 [].forEach.call($('ug').children,function(c){var d=c.getContext('2d').getImageData(0,0,W,H).data,b=new Uint8Array(bpr*H);
