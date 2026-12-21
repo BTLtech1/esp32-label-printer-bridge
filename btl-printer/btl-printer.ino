@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.27.3"
+#define FIRMWARE_VERSION "1.28.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -557,7 +557,13 @@ int flierBatch[FLIER_COUNT + 1];   // copies printed by holding the button
 // number), or one of the actions below. Set on the bridge's page, kept in settings.
 #define ACT_REPRINT 100
 #define ACT_STOP    101
+#define ACT_LINK    102   // print the text a web address sends back (btnUrl)
 int btnAct[FLIER_COUNT + 1];
+String btnUrl[FLIER_COUNT + 1];
+bool validAct(int a) { return a == ACT_REPRINT || a == ACT_STOP || a == ACT_LINK || (a >= 1 && a <= FLIER_COUNT); }
+bool validUrl(const String &u) { return u.length() < 300 && (u.startsWith("http://") || u.startsWith("https://")); }
+volatile int linkPending = 0, linkCopies = 0;   // a button set to "Print from a link" was pressed
+#define LINK_TIP "The bridge opens this link when the button is pressed and prints the text it gets back, fitted to the voice label size. Use a page that answers in plain text, for example a weather report, a quote of the day or your own script. Click 3 times for 3 copies."
 
 void lastBegin() {
   lastRec = false;
@@ -678,6 +684,7 @@ void serviceButtons() {
     int a = btnAct[k];
     if (a == ACT_STOP) stopFlier();
     else if (a == ACT_REPRINT) reprintPending = min(reprintPending + count, MAX_CLICKS);
+    else if (a == ACT_LINK) { if (!linkPending) { linkPending = k; linkCopies = constrain(count, 1, MAX_CLICKS); } }
     else startFlier(a, hold ? flierBatch[constrain(a, 1, FLIER_COUNT)] : count);
   };
   auto finished = [&](int k) {   // clicking stopped for 600 ms
@@ -1387,7 +1394,7 @@ var st=meta.settings,restart=false;
 if(fl.length&&!confirm('Load '+fl.length+' flier(s) onto this board? Fliers in the same slots are replaced.'))fl=[];
 return each(fl,function(f,i){m.textContent='Loading '+(i+1)+' of '+fl.length+'...';return put('',f,f.blob)}).then(function(){
 if(!st||!confirm('Also load the settings from this backup (printer language, order queue address, button setup)?'+(st.token?'\n\nThe queue token is never saved in backups, so type it again under Settings afterwards.':'')))return;
-var q='lang='+encodeURIComponent(st.lang||'')+'&qurl='+encodeURIComponent(st.qurl||'');(st.buttons||[]).forEach(function(a,i){q+='&a'+(i+1)+'='+a});
+var q='lang='+encodeURIComponent(st.lang||'')+'&qurl='+encodeURIComponent(st.qurl||'');(st.buttons||[]).forEach(function(a,i){q+='&a'+(i+1)+'='+a});(st.links||[]).forEach(function(u,i){q+='&u'+(i+1)+'='+encodeURIComponent(u||'')});
 return list().then(function(cur){if(st.host&&st.host!=cur.board&&confirm('Also give this board the name '+st.host+'?\n\nOnly do this if that board is gone (for example, it broke): your computers\' printers and bookmarks will then find this board. It restarts.'))q+='&host='+encodeURIComponent(st.host);
 return fetch('/settings-put',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:q}).then(function(r){return r.text()}).then(function(t){if(t!='ok'&&t!='restart')throw t;restart=t=='restart'})})})
 .then(function(){m.textContent=restart?'Done. The board is restarting under its new name; this page reloads there in about 15 seconds.':'Done. Reloading...';
@@ -1647,7 +1654,8 @@ void handleTakeover() {
   Preferences p; p.begin("btl", false);
   for (int i = 1; i <= FLIER_COUNT; i++) {
     int a = web.arg("a" + String(i)).toInt();
-    if (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+    if (validAct(a)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+    if (web.hasArg("u" + String(i))) { String u = web.arg("u" + String(i)); u.trim(); if (u.length() && u.indexOf("://") < 0) u = "https://" + u; if (u.isEmpty() || validUrl(u)) { btnUrl[i] = u; p.putString(("u" + String(i)).c_str(), u); } }
   }
   p.end();
   setHostPref(nh);
@@ -1664,7 +1672,7 @@ void handleHandover() {
   for (size_t i = 0; okTo && i < to.length(); i++) { char c = to[i]; okTo = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ':'; }
   if (!okTo) { web.send(400, "text/plain", "Pick the new board first."); return; }
   String body = "host=" + urlEnc(hostName) + "&lang=" + urlEnc(cfgLang) + "&qurl=" + urlEnc(cfgQueueUrl) + "&qtok=" + urlEnc(cfgQueueToken);
-  for (int i = 1; i <= FLIER_COUNT; i++) body += "&a" + String(i) + "=" + String(btnAct[i]);
+  for (int i = 1; i <= FLIER_COUNT; i++) body += "&a" + String(i) + "=" + String(btnAct[i]) + "&u" + String(i) + "=" + urlEnc(btnUrl[i]);
   WiFiClient c; HTTPClient http; http.setTimeout(8000);
   int code = -1; String r;
   if (http.begin(c, "http://" + to + "/takeover")) {
@@ -1690,6 +1698,8 @@ void handleSettingsJson() {
   String j = "{\"host\":\"" + hostName + "\",\"lang\":\"" + jsonEsc(cfgLang) + "\",\"qurl\":\"" + jsonEsc(cfgQueueUrl) +
              "\",\"token\":" + String(cfgQueueToken.length() ? "true" : "false") + ",\"buttons\":[";
   for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + String(btnAct[i]);
+  j += "],\"links\":[";
+  for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + "\"" + jsonEsc(btnUrl[i]) + "\"";
   j += "]}";
   web.sendHeader("Cache-Control", "no-store");
   web.send(200, "application/json", j);
@@ -1703,7 +1713,8 @@ void handleSettingsPut() {
   for (int i = 1; i <= FLIER_COUNT; i++) {
     if (!web.hasArg("a" + String(i))) continue;
     int a = web.arg("a" + String(i)).toInt();
-    if (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+    if (validAct(a)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+    if (web.hasArg("u" + String(i))) { String u = web.arg("u" + String(i)); u.trim(); if (u.length() && u.indexOf("://") < 0) u = "https://" + u; if (u.isEmpty() || validUrl(u)) { btnUrl[i] = u; p.putString(("u" + String(i)).c_str(), u); } }
   }
   p.end();
   bool rename = false;
@@ -1735,7 +1746,8 @@ void handleButtons() {
   Preferences p; p.begin("btl", false);
   for (int i = 1; i <= FLIER_COUNT; i++) {
     int a = web.arg("a" + String(i)).toInt();
-    if (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+    if (validAct(a)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
+    if (web.hasArg("u" + String(i))) { String u = web.arg("u" + String(i)); u.trim(); if (u.length() && u.indexOf("://") < 0) u = "https://" + u; if (u.isEmpty() || validUrl(u)) { btnUrl[i] = u; p.putString(("u" + String(i)).c_str(), u); } }
   }
   p.end();
   logEvent("Saved what the extra buttons do");
@@ -1933,10 +1945,17 @@ void handleRoot() {
       for (int k = 1; k <= FLIER_COUNT; k++)
         h += "<option value=" + String(k) + (btnAct[i] == k ? " selected" : "") + ">Print " + (flierName[k].length() ? "Flier " + String(k) + ": " + htmlEsc(flierName[k]) : "Flier " + String(k)) + "</option>";
       h += "<option value=" + String(ACT_REPRINT) + (btnAct[i] == ACT_REPRINT ? " selected" : "") + ">Reprint the last label</option>"
-           "<option value=" + String(ACT_STOP) + (btnAct[i] == ACT_STOP ? " selected" : "") + ">Stop printing</option></select></div>";
+           "<option value=" + String(ACT_STOP) + (btnAct[i] == ACT_STOP ? " selected" : "") + ">Stop printing</option>"
+           "<option value=" + String(ACT_LINK) + (btnAct[i] == ACT_LINK ? " selected" : "") + ">Print text from a web link</option></select>"
+           "<input name=u" + String(i) + " type=text inputmode=url autocomplete=off value=\"" + htmlEsc(btnUrl[i]) + "\" placeholder=\"https://... (a page that answers in plain text)\""
+           " title=\"" LINK_TIP "\" aria-label=\"Web link for button " + String(i) + "\" style=\"flex-basis:100%;margin:0" + String(btnAct[i] == ACT_LINK ? "" : ";display:none") + "\"></div>";
     }
+    h += "<script>document.querySelectorAll('select[name^=a]').forEach(function(s){s.addEventListener('change',function(){var u=s.form.querySelector('[name=u'+s.name.slice(1)+']');if(u)u.style.display=s.value=='" + String(ACT_LINK) + "'?'':'none'})})</script>";
     h += "<button>Save buttons</button></form><small>Reprint repeats the last label sent from a computer, this page or the order queue. "
-         "While a button is set to Reprint, the board keeps that one label in memory until it restarts.</small></div>";
+         "While a button is set to Reprint, the board keeps that one label in memory until it restarts.<br>"
+         "<span title=\"" LINK_TIP "\">Print text from a web link: the bridge opens the link when the button is pressed and prints the text it gets back, "
+         "for example a weather report, a quote of the day or your own script. It uses the label size from the <a href=/voice>Voice page</a>. "
+         "Only that button reaches the internet, and only when pressed.</span></small></div>";
   }
   h += "<div class=card><form method=post action=/save><b>Settings</b>"
        "<label>Wi-Fi name</label><input name=ssid value=\"" + htmlEsc(cfgSsid) + "\" required>"
@@ -2464,6 +2483,68 @@ static bool printVoiceLabel(String t) {
   return ok;
 }
 
+// "Print text from a web link" buttons: fetch the link, keep its plain text and print it like a voice label.
+// Pages that answer in HTML get their tags stripped, which works for simple pages; plain text is best.
+static String linkText(const String &raw) {
+  String t = raw;
+  if (t.indexOf('<') >= 0 && t.indexOf('>') > t.indexOf('<')) {   // looks like HTML
+    for (const char *tag : {"script", "style", "head"}) {
+      String o = String("<") + tag, c = String("</") + tag + ">";
+      String lo = t; lo.toLowerCase();
+      int a;
+      while ((a = lo.indexOf(o)) >= 0) {
+        int b = lo.indexOf(c, a); b = b < 0 ? lo.length() : b + c.length();
+        t.remove(a, b - a); lo.remove(a, b - a);
+      }
+    }
+    String o; bool in = false;
+    for (size_t i = 0; i < t.length(); i++) { char ch = t[i]; if (ch == '<') { in = true; o += ' '; } else if (ch == '>') in = false; else if (!in) o += ch; }
+    t = o;
+    t.replace("&nbsp;", " "); t.replace("&amp;", "&"); t.replace("&deg;", ""); t.replace("&quot;", "\""); t.replace("&#39;", "'"); t.replace("&lt;", "<"); t.replace("&gt;", ">");
+  }
+  String o;   // plain characters only (the label font has no others); a degree sign is dropped, so 46°F prints as 46F
+  for (size_t i = 0; i < t.length(); i++) {
+    uint8_t ch = (uint8_t)t[i];
+    if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+    if (ch < 32 || ch > 126) continue;
+    if (ch == ' ' && (!o.length() || o[o.length() - 1] == ' ')) continue;
+    o += (char)ch;
+  }
+  o.trim();
+  if (o.length() > 200) { int c = o.lastIndexOf(' ', 200); o = o.substring(0, c > 120 ? c : 200); }
+  return o;
+}
+void serviceLink() {
+  if (!linkPending || batchBusy()) return;
+  int k = linkPending, copies = linkCopies; linkPending = 0;
+  String url = btnUrl[k];
+  if (!validUrl(url)) { redUntil = millis() + 700; logEvent("Button " + String(k) + " has no web link set: add one under Extra buttons"); return; }
+  if (!printerReady) { logEvent("Button " + String(k) + " link FAILED (printer not ready)"); return; }
+  if (WiFi.status() != WL_CONNECTED) { redUntil = millis() + 700; logEvent("Button " + String(k) + " link FAILED (no Wi-Fi)"); return; }
+  WiFiClientSecure tls; tls.setInsecure();   // only reads public text; nothing is sent but the request itself
+  WiFiClient plain;
+  HTTPClient http; http.setTimeout(8000); http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setUserAgent("curl/8 (BTL Print Bridge)");   // some text services answer browsers with a full web page
+  bool ok = url.startsWith("https://") ? http.begin(tls, url) : http.begin(plain, url);
+  int code = ok ? http.GET() : -1;
+  String body;
+  if (code == 200) {
+    WiFiClient *st = http.getStreamPtr(); uint32_t until = millis() + 8000; int len = http.getSize();
+    while (body.length() < 6000 && millis() < until && (http.connected() || st->available()) && (len < 0 || (int)body.length() < len)) {
+      while (st->available() && body.length() < 6000) body += (char)st->read();
+      delay(5);
+    }
+  }
+  http.end();
+  if (code != 200) { redUntil = millis() + 700; logEvent("Button " + String(k) + " link FAILED (" + (code < 0 ? String("no answer") : "HTTP " + String(code)) + ")"); return; }
+  String t = linkText(body);
+  if (!t.length()) { redUntil = millis() + 700; logEvent("Button " + String(k) + ": the link sent back no text to print"); return; }
+  int done = 0;
+  for (int c = 0; c < copies; c++) { if (!printVoiceLabel(t)) break; done++; }
+  if (done) logEvent("Button " + String(k) + " printed from its link" + (done > 1 ? " x" + String(done) : String("")) + ": " + t);
+  else { redUntil = millis() + 700; logEvent("Button " + String(k) + " link FAILED (" + String(printerReady ? "too much text for the label size" : "printer not ready") + "): " + t); }
+}
+
 // Shows, logs and (if printing is on) prints what the ear board heard.
 void voiceDeliver(String t) {
   t.trim();
@@ -2854,7 +2935,8 @@ void setup() {
     }
   });
   { Preferences p; p.begin("btl", true); for (int n = 1; n <= FLIER_COUNT; n++) { flierName[n] = p.getString(("f" + String(n)).c_str(), ""); flierBatch[n] = p.getInt(("b" + String(n)).c_str(), 10);
-      int a = p.getInt(("a" + String(n)).c_str(), n); btnAct[n] = (a == ACT_REPRINT || a == ACT_STOP || (a >= 1 && a <= FLIER_COUNT)) ? a : n; } p.end(); }
+      int a = p.getInt(("a" + String(n)).c_str(), n); btnAct[n] = validAct(a) ? a : n;
+      btnUrl[n] = p.getString(("u" + String(n)).c_str(), ""); } p.end(); }
   startButtons();   // BOOT and the wired buttons, read by interrupt
   { uint64_t mac = ESP.getEfuseMac(); char sfx[8]; snprintf(sfx, sizeof sfx, "-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40)); hostName = String(BRIDGE_NAME) + sfx; }
   factoryName = hostName;
@@ -2916,7 +2998,7 @@ void loop() {
     at("taking a print from the computer"); serviceRawPrinting();
     at("reading the buttons"); serviceButtons();
     at("printing a saved flier"); serviceFlierJob();
-    at("reprinting"); serviceReprint();
+    at("reprinting"); serviceReprint(); at("link button"); serviceLink();
     at("checking the order queue"); pollQueue();
     at("checking it's online"); serviceHealth();
     at("looking for the home Wi-Fi"); serviceTravelWifi();

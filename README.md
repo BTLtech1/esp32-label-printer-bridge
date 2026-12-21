@@ -188,7 +188,9 @@ Copies go into the same click slots and replace what was there.
 
 Want real buttons? Wire any momentary push button (arcade buttons, big dome buttons, tactile switches, or mechanical keyboard switches in a 3D-printed case) with two wires: one to its pin, one to **GND**. No resistors needed, and female-to-female jumper wires push onto the board's pins, so no soldering if your buttons have wire leads. Click for copies: 3 clicks = 3 copies (up to 20); the status light flashes white for each click it counts. Hold 2 seconds = batch, press again to stop. (The BOOT button is different: with only one button, its clicks pick the flier.)
 
-By default button 1 prints Flier 1 and so on. Under **Extra buttons** on the bridge's page you can set any button to print a different flier, **reprint the last label**, or **stop printing**. Reprint repeats the last label sent from a computer, the page or the order queue; while a button is set to it, the board keeps that one label in memory until it restarts.
+By default button 1 prints Flier 1 and so on. Under **Extra buttons** on the bridge's page you can set any button to print a different flier, **reprint the last label**, **stop printing**, or **print text from a web link**. Reprint repeats the last label sent from a computer, the page or the order queue; while a button is set to it, the board keeps that one label in memory until it restarts.
+
+**Print text from a web link:** give the button a web address. When it's pressed, the bridge opens the link and prints the text it gets back, fitted to the label size set on the Voice page (click 3 times for 3 copies). Use a page that answers in plain text, for example a weather report, a quote of the day, or your own script. HTML pages have their tags stripped, which works for simple pages. Only that button reaches the internet, and only when pressed; if the link fails, the light flashes red and the log says why.
 
 **Want more than 7 keys** (for example a 16-key pad)? [Post a request on GitHub](https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new) with how many keys you want, and I'll add it to the firmware.
 
