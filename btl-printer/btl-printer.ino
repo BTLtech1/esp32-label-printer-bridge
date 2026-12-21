@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.30.2"
+#define FIRMWARE_VERSION "1.31.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -577,6 +577,7 @@ struct BtnCfg {
 BtnCfg bcfg[FLIER_COUNT + 1];
 String cfgTz = "PST8PDT,M3.2.0,M11.1.0";   // time zone for date stamps
 volatile int countResetPending = 0;        // a counter button was held: start it over
+bool cfgBootRows = true;                  // BOOT clicked N times does what row (Button) N does; off: N clicks = Flier N
 bool cfgDblReprint = true;                // wired built-in buttons: double-click = the last label again (off: clicks = new copies)
 String btnLast[FLIER_COUNT + 1];          // what each built-in / link button printed last (double-click prints it again), until a restart
 bool validAct(int a) { return (a >= ACT_REPRINT && a <= ACT_WIFIQR) || (a >= 1 && a <= FLIER_COUNT); }
@@ -709,13 +710,14 @@ void serviceButtons() {
   };
   auto finished = [&](int k) {   // clicking stopped for 600 ms
     lastAction = millis();
-    if (k) act(k, false, clicks[k]); else startFlier(min(clicks[0], FLIER_COUNT), 1);
+    if (k) act(k, false, clicks[k]);
+    else { int n = min(clicks[0], FLIER_COUNT); if (cfgBootRows) act(n, false, 1); else startFlier(n, 1); }
     clicks[k] = 0;
   };
   auto hold = [&](int k) {       // held 2 s
     held[k] = true; lastAction = millis();
     if (k) { clicks[k] = 0; act(k, true, 1); }
-    else { int n = min(clicks[0] + 1, FLIER_COUNT); clicks[0] = 0; startFlier(n, flierBatch[n]); }
+    else { int n = min(clicks[0] + 1, FLIER_COUNT); clicks[0] = 0; if (cfgBootRows) act(n, true, 1); else startFlier(n, flierBatch[n]); }
   };
   auto edge = [&](int k, bool down, uint32_t at) {
     if (down == isDown[k]) return;
@@ -1149,7 +1151,7 @@ const char PAGE_HEAD[] PROGMEM = R"HTML(<!doctype html><meta charset="utf-8"><me
 <title>BTL Print Bridge</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2315171d'/%3E%3Crect x='17' y='15' width='30' height='40' rx='4' fill='%23ffbf1f'/%3E%3Crect x='23' y='24' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='32' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='40' width='11' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='8' y='9' width='48' height='10' rx='5' fill='%239aa2ae'/%3E%3Crect x='14' y='13' width='36' height='3' rx='1.5' fill='%2315171d'/%3E%3C/svg%3E"><style>body{font:16px system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px;color:#16181d;background:#f3f2ef}
 h1{font-size:24px}.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:12px 0}label{display:block;margin:10px 0 4px;font-weight:600}
 input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;font:inherit}input[type=checkbox]{width:auto;padding:0;margin:0 8px 0 0;vertical-align:middle}button{margin-top:14px;padding:12px 18px;border:0;border-radius:8px;background:#d9471f;color:#fff;font:600 16px system-ui;cursor:pointer}button[disabled]{opacity:.4;cursor:default}
-.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{margin:8px 0 0}.flr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fll{min-width:120px}.fls{flex:1;min-width:180px;margin:0;padding:10px 12px;text-align:left;font-weight:400;background:transparent;color:inherit;border:1px solid #ccc;border-radius:8px;display:flex;align-items:center}.flt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hlp{margin:6px 0 0;padding-left:20px;font-size:14px;color:#666}.hlp li{margin:6px 0}.flo{display:none;flex:1}.brow .flt,.brow form.fl .fll{display:none}.brow .flo{display:inline}.brow .fl{margin:6px 0 0 128px}.fls:after{content:"\25BE";margin-left:8px;opacity:.7}.flx{border-left:3px solid #cfcbc2;margin:8px 0 4px 6px;padding:2px 0 4px 12px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.flx{border-color:#3a4048}.fls{border-color:#3a4048!important}small{color:#9aa1ab}.hlp{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
+.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{margin:8px 0 0}.flr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fll{min-width:120px}.fls{flex:1;min-width:180px;margin:0;padding:10px 12px;text-align:left;font-weight:400;background:transparent;color:inherit;border:1px solid #ccc;border-radius:8px;display:flex;align-items:center}.flt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bx{gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 0 128px}@media(max-width:560px){.bx,.brow .fl{margin-left:0!important}}.hlp{margin:6px 0 0;padding-left:20px;font-size:14px;color:#666}.hlp li{margin:6px 0}.flo{display:none;flex:1}.brow .flt,.brow form.fl .fll{display:none}.brow .flo{display:inline}.brow .fl{margin:6px 0 0 128px}.fls:after{content:"\25BE";margin-left:8px;opacity:.7}.flx{border-left:3px solid #cfcbc2;margin:8px 0 4px 6px;padding:2px 0 4px 12px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.flx{border-color:#3a4048}.fls{border-color:#3a4048!important}small{color:#9aa1ab}.hlp{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
 
 // "Print text" card: the browser draws the text, turns it into a black-and-white image and
 // sends it in the printer's language (ZPL or TSPL) to /raw, which streams it to the printer.
@@ -1416,7 +1418,7 @@ var st=meta.settings,restart=false;
 if(fl.length&&!confirm('Load '+fl.length+' flier(s) onto this board? Fliers in the same slots are replaced.'))fl=[];
 return each(fl,function(f,i){m.textContent='Loading '+(i+1)+' of '+fl.length+'...';return put('',f,f.blob)}).then(function(){
 if(!st||!confirm('Also load the settings from this backup (printer language, order queue address, button setup)?'+(st.token?'\n\nThe queue token is never saved in backups, so type it again under Settings afterwards.':'')))return;
-var q='lang='+encodeURIComponent(st.lang||'')+'&qurl='+encodeURIComponent(st.qurl||'');(st.buttons||[]).forEach(function(a,i){q+='&a'+(i+1)+'='+a});(st.links||[]).forEach(function(u,i){q+='&u'+(i+1)+'='+encodeURIComponent(u||'')});(st.extra||[]).forEach(function(o,i){for(var k in o)q+='&'+k+(i+1)+'='+encodeURIComponent(o[k])});if(st.tz)q+='&tz='+encodeURIComponent(st.tz);if(st.dbl!==undefined)q+='&dbl='+st.dbl;
+var q='lang='+encodeURIComponent(st.lang||'')+'&qurl='+encodeURIComponent(st.qurl||'');(st.buttons||[]).forEach(function(a,i){q+='&a'+(i+1)+'='+a});(st.links||[]).forEach(function(u,i){q+='&u'+(i+1)+'='+encodeURIComponent(u||'')});(st.extra||[]).forEach(function(o,i){for(var k in o)q+='&'+k+(i+1)+'='+encodeURIComponent(o[k])});if(st.tz)q+='&tz='+encodeURIComponent(st.tz);if(st.dbl!==undefined)q+='&dbl='+st.dbl;if(st.bootrows!==undefined)q+='&bootrows='+st.bootrows;
 return list().then(function(cur){if(st.host&&st.host!=cur.board&&confirm('Also give this board the name '+st.host+'?\n\nOnly do this if that board is gone (for example, it broke): your computers\' printers and bookmarks will then find this board. It restarts.'))q+='&host='+encodeURIComponent(st.host);
 return fetch('/settings-put',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:q}).then(function(r){return r.text()}).then(function(t){if(t!='ok'&&t!='restart')throw t;restart=t=='restart'})})})
 .then(function(){m.textContent=restart?'Done. The board is restarting under its new name; this page reloads there in about 15 seconds.':'Done. Reloading...';
@@ -1800,7 +1802,7 @@ void handleSettingsJson() {
   for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + "\"" + jsonEsc(btnUrl[i]) + "\"";
   j += "],\"extra\":[";
   for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + btnCfgJson(i);
-  j += "],\"tz\":\"" + jsonEsc(cfgTz) + "\",\"dbl\":" + String(cfgDblReprint ? 1 : 0) + "}";
+  j += "],\"tz\":\"" + jsonEsc(cfgTz) + "\",\"dbl\":" + String(cfgDblReprint ? 1 : 0) + ",\"bootrows\":" + String(cfgBootRows ? 1 : 0) + "}";
   web.sendHeader("Cache-Control", "no-store");
   web.send(200, "application/json", j);
 }
@@ -1819,6 +1821,7 @@ void handleSettingsPut() {
   }
   if (web.hasArg("tz") && web.arg("tz").length() && web.arg("tz").length() < 60) { cfgTz = web.arg("tz"); p.putString("tz", cfgTz); }
   if (web.hasArg("dbl")) { cfgDblReprint = web.arg("dbl") != "0"; p.putBool("dbl", cfgDblReprint); }
+  if (web.hasArg("bootrows")) { cfgBootRows = web.arg("bootrows") != "0"; p.putBool("bootrows", cfgBootRows); }
   p.end();
   bool rename = false;
   if (web.hasArg("host")) {
@@ -1845,6 +1848,19 @@ void handleBoards() {
   web.send(200, "application/json", j);
 }
 
+// A row's Print button on the page: does what pressing that wired button once does (built-in actions,
+// web link, reprint), so they can be tried without wiring a button.
+void handlePress() {
+  int k = web.arg("k").toInt();
+  if (k < 1 || k > FLIER_COUNT) { web.send(400, "text/plain", "no such button"); return; }
+  int a = btnAct[k];
+  if (a == ACT_REPRINT) reprintPending = min(reprintPending + 1, MAX_CLICKS);
+  else if (a >= ACT_LINK) { if (!linkPending) { linkPending = k; linkCopies = 1; } }
+  else { web.send(400, "text/plain", "this row prints a flier: use its own Print button"); return; }
+  logNote(("Page: Print pressed for button " + String(k)).c_str());
+  web.send(200, "text/plain", "ok");
+}
+
 void handleButtons() {
   Preferences p; p.begin("btl", false);
   for (int i = 1; i <= FLIER_COUNT; i++) {
@@ -1854,7 +1870,7 @@ void handleButtons() {
     saveBtnArgs(i, p, true);
   }
   if (web.hasArg("tz") && web.arg("tz").length() && web.arg("tz").length() < 60) { cfgTz = web.arg("tz"); p.putString("tz", cfgTz); }
-  if (web.hasArg("dblf")) { cfgDblReprint = web.hasArg("dbl"); p.putBool("dbl", cfgDblReprint); }
+  if (web.hasArg("dblf")) { cfgDblReprint = web.hasArg("dbl"); p.putBool("dbl", cfgDblReprint); cfgBootRows = web.hasArg("bootrows"); p.putBool("bootrows", cfgBootRows); }
   int r = web.arg("creset").toInt();
   if (r >= 1 && r <= FLIER_COUNT) { bcfg[r].cnext = 1; putBtnInt(p, "cn", r, 1); logEvent("Button " + String(r) + "'s counter starts over at " + counterText(bcfg[r], 1)); }
   p.end();
@@ -2037,8 +2053,8 @@ void handleRoot() {
     h += "<div class=card><b>Fliers and buttons</b><details><summary><small>How this works</small></summary><ul class=hlp>"
          "<li><b>Fliers</b> are labels saved on the board. To save one, open its options and click <b>Save next print here</b>, then print it from your computer "
          "to this printer within " + String(CAPTURE_MINUTES) + " minutes (it's stored instead of printed). Or use <b>Load a file here</b>.</li>"
-         "<li><b>The board's BOOT button:</b> click it 1 to " + String(FLIER_COUNT) + " times quickly for Flier 1 to " + String(FLIER_COUNT) + ". "
-         "Hold the last click for 2 seconds to print that flier's batch; press again to stop.</li>"
+         "<li><b>The board's BOOT button:</b> click it 1 to " + String(FLIER_COUNT) + " times quickly for row 1 to " + String(FLIER_COUNT) + " below (each row starts out as its own flier). "
+         "Hold the last click for 2 seconds for that row's batch; press again to stop.</li>"
          "<li><b>Extra buttons</b> (optional): wire a push button between the pin shown and <b>GND</b> (no resistors needed), then pick what it does below.</li>"
          "<li><b>A button set to a flier:</b> click 3 times for 3 copies (up to " + String(MAX_CLICKS) + "), hold 2 seconds for the batch, press any button to stop. "
          "The light flashes white for each click it counts.</li>"
@@ -2048,7 +2064,8 @@ void handleRoot() {
     h += "<form id=bf method=post action=/buttons></form>";
     flush();
     for (int i = 1; i <= FLIER_COUNT; i++) {
-      h += "<div class=brow><div class=flr style=\"margin-top:10px\"><small class=fll>Button " + String(i) + " <small>(GPIO " + String(flierPins[i - 1]) + ")</small></small>"
+      h += "<div class=brow><div class=flr style=\"margin-top:10px\"><small class=fll>Button " + String(i) + " <small>(GPIO " + String(flierPins[i - 1]) + ")</small>"
+           "<span class=bootlab" + String(cfgBootRows ? "" : " hidden") + "><br>BOOT &times;" + String(i) + "</span></small>"
            "<select name=a" + String(i) + " style=\"flex:1;min-width:180px;padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\" aria-label=\"What button " + String(i) + " does\">";
       for (int k = 1; k <= FLIER_COUNT; k++)
         h += "<option value=" + String(k) + (btnAct[i] == k ? " selected" : "") + ">Print " + (flierName[k].length() ? "Flier " + String(k) + ": " + htmlEsc(flierName[k]) : "Flier " + String(k)) + "</option>";
@@ -2062,9 +2079,9 @@ void handleRoot() {
            "<option value=" + String(ACT_WIFIQR) + (btnAct[i] == ACT_WIFIQR ? " selected" : "") + ">Print a Wi-Fi QR code for guests</option></select>"
            "<small class=ok id=bs" + String(i) + "></small></div><div class=fhere></div>";
       const BtnCfg &c = bcfg[i]; String I = String(i);
-      auto box = [&](int act, const String &inner) {
-        return "<div class=bx data-a=" + String(act) + " style=\"flex-basis:100%;display:" + String(btnAct[i] == act ? "flex" : "none") +
-               ";gap:8px;align-items:center;flex-wrap:wrap;margin-left:12px;padding-left:10px;border-left:3px solid #cfcbc2\">" + inner + "</div>";
+      auto box = [&](int act, const String &inner) {   // that action's settings, then a Print button that works like pressing the button
+        return "<div class=bx data-a=" + String(act) + " style=\"display:" + String(btnAct[i] == act ? "flex" : "none") + "\">" + inner +
+               "<button type=button class=bp data-k=" + String(i) + " style=\"margin:0 0 0 auto\">Print</button></div>";
       };
       auto num = [&](const char *name, int v, int w, const char *lab) {
         return "<input name=" + String(name) + I + " type=number value=" + String(v) + " style=\"width:" + String(w) + "px;margin:0\" aria-label=\"" + String(lab) + "\">";
@@ -2077,27 +2094,27 @@ void handleRoot() {
       String ssidNote = cfgSsid.length() ? "this bridge's Wi-Fi: " + htmlEsc(cfgSsid) : String("this bridge's Wi-Fi");
       h += box(ACT_LINK, "<input name=u" + I + " type=text inputmode=url autocomplete=off value=\"" + htmlEsc(btnUrl[i]) + "\" placeholder=\"https://... (a page that answers in plain text)\""
                          " title=\"" LINK_TIP "\" aria-label=\"Web link for button " + I + "\" style=\"flex:1;margin:0\">")
-         + box(ACT_PASS, "<small>Length</small>" + num("pl", c.plen, 70, "Password length") + "<small>characters (8 to 40). Made on the board; never sent anywhere or logged.</small>")
+         + box(ACT_REPRINT, "<small>Prints the last label sent from a computer, this page or the order queue.</small>")
+         + box(ACT_PASS, "<small>Length</small>" + num("pl", c.plen, 70, "Password length") + "<small>characters</small>")
          + box(ACT_RANDOM, sel("rm", c.rmode, {"Dice (1 to 6)", "Coin flip", "A number from..."}) +
                            "<span class=rng style=\"display:" + String(c.rmode == 2 ? "flex" : "none") + ";gap:8px;align-items:center\">" +
                            num("rl", c.rlo, 140, "Lowest number") + "<small>to</small>" + num("rh", c.rhi, 140, "Highest number") + "</span>")
          + box(ACT_DATE, "<small>Words</small><input name=dw" + I + " maxlength=30 value=\"" + htmlEsc(c.words) + "\" placeholder=\"Opened\" style=\"width:130px;margin:0\" aria-label=\"Words before the date\">"
-                         "<small>Use by, days later</small>" + num("dd", c.days, 70, "Days until use by") + "<small>(0 = no use-by line)</small>")
+                         "<small>Use by in</small>" + num("dd", c.days, 70, "Days until use by (0 = no use-by line)") + "<small>days (0 = none)</small>")
          + box(ACT_COUNT, "<small>Style</small>" + sel("cf", c.cfmt, {"Numbers: 1, 2, 3", "Letters: A ... Z, AA, AB", "Letter + number: A1, A2"}) +
                           "<small>Numbers per letter</small>" + num("cl", c.cper, 70, "Numbers per letter") +
                           "<small>Prefix</small><input name=cp" + I + " maxlength=20 value=\"" + htmlEsc(c.prefix) + "\" placeholder=\"e.g. BIN \" style=\"width:100px;margin:0\" aria-label=\"Text before the number\">"
                           "<small>Next</small><input name=cn" + I + " value=\"" + htmlEsc(counterText(c, c.cnext)) + "\" style=\"width:80px;margin:0\" aria-label=\"Next value\">"
-                          "<button name=creset value=" + I + " style=\"margin:0;background:#666\">Start over</button>"
-                          "<small>Or hold the button 2 seconds: the light flashes green and it starts over.</small>")
+                          "<button name=creset value=" + I + " style=\"margin:0;background:#666\">Start over</button>")
          + box(ACT_WIFIQR, "<small>Network</small><input name=wn" + I + " maxlength=32 value=\"" + htmlEsc(c.wname) + "\" placeholder=\"(" + ssidNote + ")\" style=\"flex:1;min-width:160px;margin:0\" aria-label=\"Guest network name\">"
                            "<small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\">"
-                           "<small>Leave the network blank to use this bridge's own Wi-Fi. The password stays on this board (not in backups).</small>");
+                           "");
       h += "</div>";
       h.replace("<input name=", "<input form=bf name="); h.replace("<select name=", "<select form=bf name="); h.replace("<button name=creset", "<button form=bf name=creset");
       flush();
     }
     // Fliers no button is set to (moved into the rows by the script below)
-    h += "<div id=flpool style=\"margin-top:14px\"><div id=flph><b>Other fliers</b> <small>(no button is set to these; the board's BOOT button still prints them by its clicks)</small></div>";
+    h += "<div id=flpool style=\"margin-top:14px\"><div id=flph><b>Other fliers</b> <small class=bon>(no row is set to these, so no button prints them; set a row above to one to use it)</small><small class=boff>(no button is set to these; the board's BOOT button still prints them by its clicks)</small></div>";
     if (!fsReady) h += "<p class=bad>Storage isn't available on this board.</p>";
     flush();
     for (int n = 1; n <= FLIER_COUNT; n++) {
@@ -2106,10 +2123,10 @@ void handleRoot() {
       bool waiting = captureSlot == n && millis() < captureUntil;
       // One row per flier, like the Extra buttons list: click the name box to open that flier's options
       h += "<form method=post action=/flier class=fl id=f" + String(n) + "><input type=hidden name=n value=" + String(n) + ">"
-           "<div class=flr><small class=fll>Flier " + String(n) + " (" + String(n) + (n == 1 ? " click" : " clicks") + ")</small>"
+           "<div class=flr><small class=fll>Flier " + String(n) + "</small>"
            "<button type=button class=fls aria-expanded=" + String(waiting ? "true" : "false") + " title=\"" + htmlEsc(z ? flierLabel(n) : String("Empty: click to set it up")) + "\"><span class=flt>" +
            (z ? htmlEsc(flierLabel(n)) + " <small>(" + String(z / 1024 + 1) + " KB)</small>" : String("<small>empty, click to set up</small>")) + "</span>"
-           "<span class=flo>" + String(z ? "Flier " : "Set up Flier ") + String(n) + " <small>(" + String(z ? String(z / 1024 + 1) + " KB, " : String("")) + "BOOT: " + String(n) + (n == 1 ? " click" : " clicks") + ")</small></span></button>"
+           "<span class=flo>" + String(z ? "Flier " : "Set up Flier ") + String(n) + (z ? " options <small>(" + String(z / 1024 + 1) + " KB)</small>" : String("")) + "</span></button>"
            "<input name=copies type=number min=1 max=999 value=1 style=\"width:64px;margin:0\"" + dis + " aria-label=\"Copies of flier " + String(n) + " to print now\">"
            "<button name=do value=print style=margin:0" + dis + ">Print</button></div>"
            "<div class=flx" + String(waiting ? "" : " hidden") + ">"
@@ -2143,6 +2160,8 @@ void handleRoot() {
       for (auto &z : TZ) h += "<option value=\"" + String(z[0]) + "\"" + (cfgTz == z[0] ? " selected" : "") + ">" + z[1] + "</option>";
       h += "</select></div>";
     }
+    h += "<label style=\"display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:400\"><input form=bf type=checkbox name=bootrows id=bootrows value=1" + String(cfgBootRows ? " checked" : "") +
+         " style=\"width:auto;margin:0\"><small>The board's BOOT button follows these rows: click it 4 times to do what Button 4 does. Off: its clicks always pick Flier 1 to " + String(FLIER_COUNT) + ".</small></label>";
     h += "<input form=bf type=hidden name=dblf value=1><label style=\"display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:400\"><input form=bf type=checkbox name=dbl value=1" + String(cfgDblReprint ? " checked" : "") +
          " style=\"width:auto;margin:0\"><small>Double-click prints the last label again (password, dice, date, counter, Wi-Fi QR and web-link buttons). "
          "Off: each click prints a new one, so 3 clicks = 3 new labels.</small></label>";
@@ -2156,6 +2175,13 @@ void handleRoot() {
          "pool.querySelectorAll('form.fl').forEach(function(){n++});ph.style.display=n?'':'none';"
          "var d=false;A.forEach(function(s){if(s.value=='" + String(ACT_DATE) + "')d=true});document.getElementById('tzrow').style.display=d?'flex':'none'}"
          "document.querySelectorAll('select[name^=rm]').forEach(function(m){m.addEventListener('change',function(){m.parentNode.querySelector('.rng').style.display=m.value=='2'?'flex':'none'})});"
+         "function sv(){return fetch('/buttons',{method:'POST',body:new URLSearchParams(new FormData(document.getElementById('bf'))),redirect:'manual'})}"
+         "document.querySelectorAll('.bp').forEach(function(b){b.onclick=function(){var k=b.dataset.k,m=document.getElementById('bs'+k);b.disabled=true;m.textContent='printing...';"
+         "sv().then(function(){return fetch('/press?k='+k,{method:'POST'})}).then(function(r){m.textContent=r.ok?'sent: see the log if nothing comes out':'not sent'})"
+         ".catch(function(){m.textContent='not sent: is the bridge reachable?'}).then(function(){b.disabled=false})}});"
+         "var bt=document.getElementById('bootrows');function boot(){var on=bt.checked;document.querySelectorAll('.bootlab').forEach(function(x){x.hidden=!on});"
+         "document.querySelectorAll('.bon').forEach(function(x){x.style.display=on?'':'none'});document.querySelectorAll('.boff').forEach(function(x){x.style.display=on?'none':''})}"
+         "bt.addEventListener('change',function(){boot();sv()});boot();"
          "A.forEach(function(s,i){s.addEventListener('change',function(){place();var v=+s.value,f=document.getElementById('f'+v);"
          "if(v>=1&&v<=" + String(FLIER_COUNT) + "&&f&&f.closest('.brow')==s.closest('.brow')){f.querySelector('.flx').hidden=false;f.querySelector('.fls').setAttribute('aria-expanded',true)}"
          "var m=document.getElementById('bs'+(i+1));m.textContent='saving...';"
@@ -2166,11 +2192,14 @@ void handleRoot() {
          "<li><b>Reprint the last label:</b> repeats the last label sent from a computer, this page or the order queue. While a button is set to it, the board keeps that one label in memory until it restarts.</li>"
          "<li title=\"" LINK_TIP "\"><b>Print text from a web link:</b> the bridge opens the link when the button is pressed and prints the text it gets back, for example a weather report, a quote of the day or your own script. "
          "Only that button reaches the internet, and only when pressed.</li>"
-         "<li><b>Password, dice, date, counter and Wi-Fi QR:</b> made on the board, no internet needed (the date needs it once, to set the clock).</li>"
+         "<li><b>Password, dice, date, counter and Wi-Fi QR:</b> made on the board, no internet needed (the date needs it once, to set the clock). "
+         "Passwords are never sent anywhere or logged. For the Wi-Fi QR, leave the network blank to use this bridge's own Wi-Fi; a guest password stays on the board (not in backups).</li>"
+         "<li><b>Print</b> next to a row's settings works like pressing that button once, so you can try it without wiring anything.</li>"
          "<li><b>Label size:</b> all of these print at the size set under <a href=\"#lsize\">Label size</a> above.</li>"
          "<li><b>Double-click:</b> with the box above ticked, double-click prints the last label again (the same password, roll or number). Click once for a new one.</li>"
-         "<li><b>Counter:</b> hold its button 2 seconds to start it over (the light flashes green).</li>"
-         "<li><b>BOOT button:</b> none of this changes it. Its clicks still just pick Flier 1 to " + String(FLIER_COUNT) + ".</li></ul></details></div>";
+         "<li><b>Counter:</b> hold its button 2 seconds to start it over (the light flashes green), or use <b>Start over</b>.</li>"
+         "<li><b>BOOT button:</b> with its box ticked, clicking BOOT 4 times does what Button 4 does (holding the last click does that row's hold: a flier's batch, or a counter starting over). "
+         "Double-click-to-reprint doesn't apply to BOOT, since 2 clicks means row 2. Unticked, its clicks always pick Flier 1 to " + String(FLIER_COUNT) + ".</li></ul></details></div>";
     if (fsReady) { flush(); web.sendContent_P(FILE_TOOL); flush(); web.sendContent_P(COPY_TOOL); }
   }
   flush();
@@ -2198,7 +2227,7 @@ void handleRoot() {
   flush(); web.sendContent_P(PIN_TOOL);
   if (!setupMode) { flush(); web.sendContent_P(STAMP_TOOL); }   // for people without automatic labels, so it sits low on the page
   flush(); web.sendContent_P(LOG_TOOL);
-  h += "<p style=\"margin:18px 4px 30px;text-align:center\"><small><b>BTL Print Bridge is a free hobby project with no paid support.</b> "
+  h += "<p style=\"margin:18px 4px 30px;text-align:center\"><small><b>BTL Print Bridge is a free passion project with no paid support.</b> "
        "Stuck? Search the problem, or paste the Troubleshooting log into an AI assistant. Found a bug or have an idea? "
        "<a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues\" target=_blank rel=noopener>Open an issue on GitHub</a> "
        "with the log and I'll look when I can.</small></p>";
@@ -3283,7 +3312,7 @@ void setup() {
   { Preferences p; p.begin("btl", true); for (int n = 1; n <= FLIER_COUNT; n++) { flierName[n] = p.getString(("f" + String(n)).c_str(), ""); flierBatch[n] = p.getInt(("b" + String(n)).c_str(), 10);
       int a = p.getInt(("a" + String(n)).c_str(), n); btnAct[n] = validAct(a) ? a : n;
       btnUrl[n] = p.getString(("u" + String(n)).c_str(), ""); loadBtnCfg(p, n); }
-    cfgTz = p.getString("tz", cfgTz); cfgDblReprint = p.getBool("dbl", true); p.end(); }
+    cfgTz = p.getString("tz", cfgTz); cfgDblReprint = p.getBool("dbl", true); cfgBootRows = p.getBool("bootrows", true); p.end(); }
   startButtons();   // BOOT and the wired buttons, read by interrupt
   { uint64_t mac = ESP.getEfuseMac(); char sfx[8]; snprintf(sfx, sizeof sfx, "-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40)); hostName = String(BRIDGE_NAME) + sfx; }
   factoryName = hostName;
@@ -3323,6 +3352,7 @@ void setup() {
   web.on("/share-done", handleShareDone);
   web.on("/flier", HTTP_POST, handleFlier);
   web.on("/buttons", HTTP_POST, handleButtons);
+  web.on("/press", HTTP_POST, handlePress);
   web.on("/raw", HTTP_POST, handleRawDone, handleRawUpload);
   web.on("/label", HTTP_POST, handleLabelDone, handleLabelUpload);
   web.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
