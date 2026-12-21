@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.31.1"
+#define FIRMWARE_VERSION "1.31.2"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1151,7 +1151,7 @@ const char PAGE_HEAD[] PROGMEM = R"HTML(<!doctype html><meta charset="utf-8"><me
 <title>BTL Print Bridge</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2315171d'/%3E%3Crect x='17' y='15' width='30' height='40' rx='4' fill='%23ffbf1f'/%3E%3Crect x='23' y='24' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='32' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='40' width='11' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='8' y='9' width='48' height='10' rx='5' fill='%239aa2ae'/%3E%3Crect x='14' y='13' width='36' height='3' rx='1.5' fill='%2315171d'/%3E%3C/svg%3E"><style>body{font:16px system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px;color:#16181d;background:#f3f2ef}
 h1{font-size:24px}.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:12px 0}label{display:block;margin:10px 0 4px;font-weight:600}
 input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;font:inherit}input[type=checkbox]{width:auto;padding:0;margin:0 8px 0 0;vertical-align:middle}button{margin-top:14px;padding:12px 18px;border:0;border-radius:8px;background:#d9471f;color:#fff;font:600 16px system-ui;cursor:pointer}button[disabled]{opacity:.4;cursor:default}
-.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{margin:8px 0 0}.flr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fll{min-width:120px}.fls{flex:1;min-width:180px;margin:0;padding:10px 12px;text-align:left;font-weight:400;background:transparent;color:inherit;border:1px solid #ccc;border-radius:8px;display:flex;align-items:center}.flt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bx{gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 0 128px}@media(max-width:560px){.bx,.brow .fl{margin-left:0!important}}.hlp{margin:6px 0 0;padding-left:20px;font-size:14px;color:#666}.hlp li{margin:6px 0}.flo{display:none;flex:1}.brow .flt,.brow form.fl .fll{display:none}.brow .flo{display:inline}.brow .fl{margin:6px 0 0 128px}.fls:after{content:"\25BE";margin-left:8px;opacity:.7}.flx{border-left:3px solid #cfcbc2;margin:8px 0 4px 6px;padding:2px 0 4px 12px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.flx{border-color:#3a4048}.fls{border-color:#3a4048!important}small{color:#9aa1ab}.hlp{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
+.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{margin:8px 0 0}.flr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fll{min-width:120px}.fls{flex:1;min-width:180px;margin:0;padding:10px 12px;text-align:left;font-weight:400;background:transparent;color:inherit;border:1px solid #ccc;border-radius:8px;display:flex;align-items:center}.flt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bx{gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 0 128px}.fg{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}.fg.wide{flex:1;min-width:220px}@media(max-width:560px){.bx,.brow .fl{margin-left:0!important}}.hlp{margin:6px 0 0;padding-left:20px;font-size:14px;color:#666}.hlp li{margin:6px 0}.flo{display:none;flex:1}.brow .flt,.brow form.fl .fll{display:none}.brow .flo{display:inline}.brow .fl{margin:6px 0 0 128px}.fls:after{content:"\25BE";margin-left:8px;opacity:.7}.flx{border-left:3px solid #cfcbc2;margin:8px 0 4px 6px;padding:2px 0 4px 12px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.flx{border-color:#3a4048}.fls{border-color:#3a4048!important}small{color:#9aa1ab}.hlp{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
 
 // "Print text" card: the browser draws the text, turns it into a black-and-white image and
 // sends it in the printer's language (ZPL or TSPL) to /raw, which streams it to the printer.
@@ -2099,20 +2099,19 @@ void handleRoot() {
       h += box(ACT_LINK, "<input name=u" + I + " type=text inputmode=url autocomplete=off value=\"" + htmlEsc(btnUrl[i]) + "\" placeholder=\"https://... (a page that answers in plain text)\""
                          " title=\"" LINK_TIP "\" aria-label=\"Web link for button " + I + "\" style=\"flex:1;margin:0\">")
          + box(ACT_REPRINT, "<small>Prints the last label sent from a computer, this page or the order queue.</small>")
-         + box(ACT_PASS, "<small>Length</small>" + num("pl", c.plen, 70, "Password length") + "<small>characters</small>")
+         + box(ACT_PASS, "<span class=fg><small>Length</small>" + num("pl", c.plen, 70, "Password length") + "<small>characters</small></span>")
          + box(ACT_RANDOM, sel("rm", c.rmode, {"Dice (1 to 6)", "Coin flip", "A number from..."}) +
-                           "<span class=rng style=\"display:" + String(c.rmode == 2 ? "flex" : "none") + ";gap:8px;align-items:center\">" +
-                           num("rl", c.rlo, 140, "Lowest number") + "<small>to</small>" + num("rh", c.rhi, 140, "Highest number") + "</span>")
-         + box(ACT_DATE, "<small>Words</small><input name=dw" + I + " maxlength=30 value=\"" + htmlEsc(c.words) + "\" placeholder=\"Opened\" style=\"width:130px;margin:0\" aria-label=\"Words before the date\">"
-                         "<small>Use by in</small>" + num("dd", c.days, 70, "Days until use by (0 = no use-by line)") + "<small>days (0 = none)</small>")
-         + box(ACT_COUNT, "<small>Style</small>" + sel("cf", c.cfmt, {"Numbers: 1, 2, 3", "Letters: A ... Z, AA, AB", "Letter + number: A1, A2"}) +
-                          "<small>Numbers per letter</small>" + num("cl", c.cper, 70, "Numbers per letter") +
-                          "<small>Prefix</small><input name=cp" + I + " maxlength=20 value=\"" + htmlEsc(c.prefix) + "\" placeholder=\"e.g. BIN \" style=\"width:100px;margin:0\" aria-label=\"Text before the number\">"
-                          "<small>Next</small><input name=cn" + I + " value=\"" + htmlEsc(counterText(c, c.cnext)) + "\" style=\"width:80px;margin:0\" aria-label=\"Next value\">"
+                           "<span class=\"fg rng\" style=\"display:" + String(c.rmode == 2 ? "inline-flex" : "none") + "\">" +
+                           num("rl", c.rlo, 120, "Lowest number") + "<small>to</small>" + num("rh", c.rhi, 120, "Highest number") + "</span>")
+         + box(ACT_DATE, "<span class=fg><small>Words</small><input name=dw" + I + " maxlength=30 value=\"" + htmlEsc(c.words) + "\" placeholder=\"Opened\" style=\"width:130px;margin:0\" aria-label=\"Words before the date\"></span>"
+                         "<span class=fg><small>Use by in</small>" + num("dd", c.days, 70, "Days until use by (0 = no use-by line)") + "<small>days (0 = none)</small></span>")
+         + box(ACT_COUNT, "<span class=fg><small>Style</small>" + sel("cf", c.cfmt, {"Numbers: 1, 2, 3", "Letters: A ... Z, AA, AB", "Letter + number: A1, A2"}) + "</span>"
+                          "<span class=fg><small>Per letter</small>" + num("cl", c.cper, 70, "Numbers per letter") + "</span>"
+                          "<span class=fg><small>Prefix</small><input name=cp" + I + " maxlength=20 value=\"" + htmlEsc(c.prefix) + "\" placeholder=\"e.g. BIN \" style=\"width:100px;margin:0\" aria-label=\"Text before the number\"></span>"
+                          "<span class=fg><small>Next</small><input name=cn" + I + " value=\"" + htmlEsc(counterText(c, c.cnext)) + "\" style=\"width:80px;margin:0\" aria-label=\"Next value\"></span>"
                           "<button name=creset value=" + I + " style=\"margin:0;background:#666\">Start over</button>")
-         + box(ACT_WIFIQR, "<small>Network</small><input name=wn" + I + " maxlength=32 value=\"" + htmlEsc(c.wname) + "\" placeholder=\"(" + ssidNote + ")\" style=\"flex:1;min-width:160px;margin:0\" aria-label=\"Guest network name\">"
-                           "<small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\">"
-                           "");
+         + box(ACT_WIFIQR, "<span class=\"fg wide\"><small>Network</small><input name=wn" + I + " maxlength=32 value=\"" + htmlEsc(c.wname) + "\" placeholder=\"(" + ssidNote + ")\" style=\"flex:1;min-width:0;margin:0\" aria-label=\"Guest network name\"></span>"
+                           "<span class=fg><small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\"></span>");
       h += "</div>";
       h.replace("<input name=", "<input form=bf name="); h.replace("<select name=", "<select form=bf name="); h.replace("<button name=creset", "<button form=bf name=creset");
       flush();
@@ -2178,7 +2177,7 @@ void handleRoot() {
          "else{used[v]=i+1;var f=document.getElementById('f'+v);if(f)slot.appendChild(f)}}});"
          "pool.querySelectorAll('form.fl').forEach(function(){n++});ph.style.display=n?'':'none';"
          "var d=false;A.forEach(function(s){if(s.value=='" + String(ACT_DATE) + "')d=true});document.getElementById('tzrow').style.display=d?'flex':'none'}"
-         "document.querySelectorAll('select[name^=rm]').forEach(function(m){m.addEventListener('change',function(){m.parentNode.querySelector('.rng').style.display=m.value=='2'?'flex':'none'})});"
+         "document.querySelectorAll('select[name^=rm]').forEach(function(m){m.addEventListener('change',function(){m.parentNode.querySelector('.rng').style.display=m.value=='2'?'inline-flex':'none'})});"
          "function sv(){return fetch('/buttons',{method:'POST',body:new URLSearchParams(new FormData(document.getElementById('bf'))),redirect:'manual'})}"
          "document.querySelectorAll('.bp').forEach(function(b){b.onclick=function(){var k=b.dataset.k,m=document.getElementById('bs'+k);b.disabled=true;m.textContent='printing...';"
          "sv().then(function(){return fetch('/press?k='+k,{method:'POST'})}).then(function(r){m.textContent=r.ok?'sent: see the log if nothing comes out':'not sent'})"
