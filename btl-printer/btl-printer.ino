@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.31.2"
+#define FIRMWARE_VERSION "1.31.3"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2111,7 +2111,7 @@ void handleRoot() {
                           "<span class=fg><small>Next</small><input name=cn" + I + " value=\"" + htmlEsc(counterText(c, c.cnext)) + "\" style=\"width:80px;margin:0\" aria-label=\"Next value\"></span>"
                           "<button name=creset value=" + I + " style=\"margin:0;background:#666\">Start over</button>")
          + box(ACT_WIFIQR, "<span class=\"fg wide\"><small>Network</small><input name=wn" + I + " maxlength=32 value=\"" + htmlEsc(c.wname) + "\" placeholder=\"(" + ssidNote + ")\" style=\"flex:1;min-width:0;margin:0\" aria-label=\"Guest network name\"></span>"
-                           "<span class=fg><small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\"></span>");
+                           "<span class=fg><small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(!c.wname.length() ? "(uses this bridge's password)" : c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\"></span>");
       h += "</div>";
       h.replace("<input name=", "<input form=bf name="); h.replace("<select name=", "<select form=bf name="); h.replace("<button name=creset", "<button form=bf name=creset");
       flush();
