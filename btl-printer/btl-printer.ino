@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.29.2"
+#define FIRMWARE_VERSION "1.29.3"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1945,21 +1945,20 @@ setTimeout(function(){b.disabled=true;b.textContent='Working...'},0)})});
 if(document.querySelector('form.fl small[id^=fw]:not(:empty)'))watch()})()</script>)HTML";
 
 void handleRoot() {
-  // The page is sent in pieces as it's built. Built whole it grew past what the board could hold in one
-  // piece of memory, and then the start of the page (with its styles) was lost (1.29.0).
+  // The page is sent in pieces as it's built. Sent whole in one go (about 100 KB by 1.29.0), it reached the
+  // browser with a stretch missing, and on one board that took the page's styles with it.
   web.sendHeader("Cache-Control", "no-store");
   web.setContentLength(CONTENT_LENGTH_UNKNOWN);
   web.send(200, "text/html", "");
   String h = FPSTR(PAGE_HEAD);
   h.reserve(12000);
   auto flush = [&]() { if (h.length()) { web.sendContent(h); h = ""; } };
+  // the printer's name first, so tabs and bookmarks of several bridges tell apart ("RP421A bridge (btl-printer-68c8)")
+  if (!setupMode) h.replace("<title>BTL Print Bridge</title>", "<title>" + (printerModel.length() ? htmlEsc(printerModel) + " bridge" : String("BTL Print Bridge")) + " (" + hostName + ")</title>");
   flush();
   h += "<div class=card id=st>" + statusHtml() + "</div>"
        "<script>setInterval(()=>fetch('/status',{signal:AbortSignal.timeout(4000)}).then(r=>r.text()).then(t=>document.getElementById('st').innerHTML=t).catch(()=>{document.getElementById('st').innerHTML='<b class=bad>Can\\'t reach this board.</b><br><small>Is it unplugged, restarting or off the Wi-Fi? This updates by itself when it\\'s back.</small>'}),3000)</script>";
   if (!setupMode) {
-    // Each board's page gets its own name, so bookmarks for two boards are told apart
-    // the printer's name first, so tabs and bookmarks of several bridges tell apart ("RP421A bridge (btl-printer-68c8)")
-    h.replace("<title>BTL Print Bridge</title>", "<title>" + (printerModel.length() ? htmlEsc(printerModel) + " bridge" : String("BTL Print Bridge")) + " (" + hostName + ")</title>");
     String ip = WiFi.localIP().toString();
     h += "<p style=\"margin:-4px 4px 12px\"><small><b>Bookmark this page</b> (Ctrl+D; on a phone, Share &rarr; Add to Home Screen). "
          "Its address never changes: <a href=\"http://" + hostName + ".local/\">" + hostName + ".local</a>. "
