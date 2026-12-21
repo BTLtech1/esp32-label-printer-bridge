@@ -39,7 +39,7 @@
 #include "numwords.h"
 #include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.28.0"
+#define FIRMWARE_VERSION "1.28.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1127,7 +1127,7 @@ const char PAGE_HEAD[] PROGMEM = R"HTML(<!doctype html><meta charset="utf-8"><me
 <title>BTL Print Bridge</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2315171d'/%3E%3Crect x='17' y='15' width='30' height='40' rx='4' fill='%23ffbf1f'/%3E%3Crect x='23' y='24' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='32' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='40' width='11' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='8' y='9' width='48' height='10' rx='5' fill='%239aa2ae'/%3E%3Crect x='14' y='13' width='36' height='3' rx='1.5' fill='%2315171d'/%3E%3C/svg%3E"><style>body{font:16px system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px;color:#16181d;background:#f3f2ef}
 h1{font-size:24px}.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:12px 0}label{display:block;margin:10px 0 4px;font-weight:600}
 input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;font:inherit}input[type=checkbox]{width:auto;padding:0;margin:0 8px 0 0;vertical-align:middle}button{margin-top:14px;padding:12px 18px;border:0;border-radius:8px;background:#d9471f;color:#fff;font:600 16px system-ui;cursor:pointer}button[disabled]{opacity:.4;cursor:default}
-.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{background:#f6f5f1;border:2px solid #cfcbc2;border-radius:12px;padding:12px 14px;margin-top:14px}.fl>b:first-of-type{font-size:18px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.fl{background:#22262c;border-color:#3a4048}small{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
+.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{margin:8px 0 0}.flr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fll{min-width:120px}.fls{flex:1;min-width:180px;margin:0;padding:10px 12px;text-align:left;font-weight:400;background:transparent;color:inherit;border:1px solid #ccc;border-radius:8px;display:flex;align-items:center}.flt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fls:after{content:"\25BE";margin-left:8px;opacity:.7}.flx{border-left:3px solid #cfcbc2;margin:8px 0 4px 6px;padding:2px 0 4px 12px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.flx{border-color:#3a4048}.fls{border-color:#3a4048!important}small{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
 
 // "Print text" card: the browser draws the text, turns it into a black-and-white image and
 // sends it in the printer's language (ZPL or TSPL) to /raw, which streams it to the printer.
@@ -1820,7 +1820,8 @@ void handleLogFile() {
 // to do next, and the page reloads by itself once the flier is saved. Other flier buttons show
 // "Working..." straight away and come back to the same flier.
 #define WAIT_NOTE "Waiting: print the flier from your computer to this printer now. It will be saved here instead of printed."
-const char FLIER_JS[] PROGMEM = R"HTML(<script>(function(){var W=')HTML" WAIT_NOTE R"HTML(',poll=0;
+const char FLIER_JS[] PROGMEM = R"HTML(<script>(function(){
+document.querySelectorAll('form.fl .fls').forEach(function(b){b.onclick=function(){var x=b.closest('form').querySelector('.flx');x.hidden=!x.hidden;b.setAttribute('aria-expanded',!x.hidden)}});var W=')HTML" WAIT_NOTE R"HTML(',poll=0;
 function watch(){if(poll)return;poll=setInterval(function(){fetch('/status').then(function(r){return r.text()}).then(function(t){
 if(t.indexOf('Waiting for your next print')<0){clearInterval(poll);poll=0;location.reload()}}).catch(function(){})},2000)}
 document.querySelectorAll('form.fl').forEach(function(f){f.addEventListener('submit',function(e){var b=e.submitter;if(!b)return;
@@ -1905,20 +1906,24 @@ void handleRoot() {
       h += "<div class=card><b>Voice labels</b> <small>Say a label and it prints, with a BTL Ear board. "
            "<a href=/voice>Voice page</a> (pair an ear there) &middot; <a href=\"https://btltech1.github.io/btl-ear/\" target=_blank>make an ear</a></small></div>";
     h += FPSTR(TEXT_TOOL);
-    h += "<div class=card><b>Saved fliers</b><br><small>To save one: click <b>Save next print here</b> under the flier you want, then print the flier from your computer to this printer "
+    h += "<div class=card><b>Saved fliers</b><details><summary><small>How saving and printing fliers works</small></summary><small>To save one: click the flier's name box to open it, click <b>Save next print here</b>, then print the flier from your computer to this printer "
          "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
          "To print it: click the board's <b>BOOT</b> button 1 to " + String(FLIER_COUNT) + " times quickly for Flier 1 to " + String(FLIER_COUNT) + ". "
          "Hold the last click for 2 seconds to print the batch, and press again to stop.<br>"
-         "Optional extra buttons: wire each one to a pin and to GND, then choose what it does under <b>Extra buttons</b> below.</small>";
+         "Optional extra buttons: wire each one to a pin and to GND, then choose what it does under <b>Extra buttons</b> below.</small></details>";
     if (!fsReady) h += "<p class=bad>Storage isn't available on this board.</p>";
     for (int n = 1; n <= FLIER_COUNT; n++) {
       size_t z = flierSize(n);
       String dis = z ? "" : " disabled";
+      bool waiting = captureSlot == n && millis() < captureUntil;
+      // One row per flier, like the Extra buttons list: click the name box to open that flier's options
       h += "<form method=post action=/flier class=fl id=f" + String(n) + "><input type=hidden name=n value=" + String(n) + ">"
-           "<b>Flier " + String(n) + "</b> <small>(" + String(n) + (n == 1 ? " click" : " clicks") + ")</small>: " + (z ? htmlEsc(flierLabel(n)) + " <small>(" + String(z / 1024 + 1) + " KB)</small>" : String("<small>empty</small>")) +
-           "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px\">"
-           "<input name=copies type=number min=1 max=999 value=1 style=\"width:80px\"" + dis + " aria-label=\"Copies to print now\"> "
+           "<div class=flr><small class=fll>Flier " + String(n) + " (" + String(n) + (n == 1 ? " click" : " clicks") + ")</small>"
+           "<button type=button class=fls aria-expanded=" + String(waiting ? "true" : "false") + " title=\"" + htmlEsc(z ? flierLabel(n) : String("Empty: click to set it up")) + "\"><span class=flt>" +
+           (z ? htmlEsc(flierLabel(n)) + " <small>(" + String(z / 1024 + 1) + " KB)</small>" : String("<small>empty, click to set up</small>")) + "</span></button>"
+           "<input name=copies type=number min=1 max=999 value=1 style=\"width:64px;margin:0\"" + dis + " aria-label=\"Copies of flier " + String(n) + " to print now\">"
            "<button name=do value=print style=margin:0" + dis + ">Print</button></div>"
+           "<div class=flx" + String(waiting ? "" : " hidden") + ">"
            "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small>Batch (hold the last click):</small>"
            "<input name=batch type=number min=1 max=999 value=" + String(flierBatch[n]) + " style=\"width:80px\" aria-label=\"Copies when you hold the button\">"
            "<small>copies</small><button name=do value=rename style=\"margin:0;background:#666\">Save</button></div>"
@@ -1929,8 +1934,8 @@ void handleRoot() {
            "<button name=do value=delete style=\"background:#999\"" + dis + ">Delete flier</button>"
            "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small>Move to:</small>"
            "<select name=to style=\"padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\"" + dis + " aria-label=\"Slot to move this flier to\">" + moveOptions(n) + "</select>"
-           "<button name=do value=move style=\"margin:0;background:#666\"" + dis + ">Move</button></div>"
-           "<small class=ok id=fw" + String(n) + ">" + (captureSlot == n && millis() < captureUntil ? String(WAIT_NOTE) : String("")) + "</small></form>";
+           "<button name=do value=move style=\"margin:0;background:#666\"" + dis + ">Move</button></div></div>"
+           "<small class=ok id=fw" + String(n) + ">" + (waiting ? String(WAIT_NOTE) : String("")) + "</small></form>";
     }
     h += FPSTR(FLIER_JS);
     h += "</div>";
@@ -1938,7 +1943,7 @@ void handleRoot() {
     h += "<div class=card><b>Extra buttons</b> <small>(optional)</small><br><small>Wire a push button between the pin shown and <b>GND</b>. No resistors needed. "
          "Click to print: click 3 times for 3 copies (up to " + String(MAX_CLICKS) + "). The light flashes white for each click it counts. "
          "Hold 2 seconds = that flier's batch. Press any button to stop. (The board's BOOT button is different: its clicks pick the flier.)<br>"
-         "Want more than 7 keys, like a 16-key pad? <a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new\" target=_blank rel=noopener>Post a request on GitHub</a> with how many keys you want, and I'll add it to the firmware.</small><form method=post action=/buttons>";
+         "Want more than 7 keys, like a 16-key pad? <a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new\" target=_blank rel=noopener>Post a request on GitHub</a> with how many keys you want, and I'll try to add it to the firmware when I can.</small><form method=post action=/buttons>";
     for (int i = 1; i <= FLIER_COUNT; i++) {
       h += "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small style=\"min-width:150px\">Button " + String(i) + " (GPIO " + String(flierPins[i - 1]) + ")</small>"
            "<select name=a" + String(i) + " style=\"flex:1;min-width:180px;padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\" aria-label=\"What button " + String(i) + " does\">";

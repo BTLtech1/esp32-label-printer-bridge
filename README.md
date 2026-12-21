@@ -192,7 +192,7 @@ By default button 1 prints Flier 1 and so on. Under **Extra buttons** on the bri
 
 **Print text from a web link:** give the button a web address. When it's pressed, the bridge opens the link and prints the text it gets back, fitted to the label size set on the Voice page (click 3 times for 3 copies). Use a page that answers in plain text, for example a weather report, a quote of the day, or your own script. HTML pages have their tags stripped, which works for simple pages. Only that button reaches the internet, and only when pressed; if the link fails, the light flashes red and the log says why.
 
-**Want more than 7 keys** (for example a 16-key pad)? [Post a request on GitHub](https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new) with how many keys you want, and I'll add it to the firmware.
+**Want more than 7 keys** (for example a 16-key pad)? [Post a request on GitHub](https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new) with how many keys you want, and I'll try to add it to the firmware when I can.
 
 | Button | Pin |
 |---|---|
