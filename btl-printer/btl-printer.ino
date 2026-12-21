@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.31.0"
+#define FIRMWARE_VERSION "1.31.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2021,15 +2021,19 @@ void handleRoot() {
          "<small>Your printer's driver must be installed first (plug the printer into the PC by USB once, or use the maker's installer).<br>"
          "Mac: System Settings &rarr; Printers &amp; Scanners &rarr; Add Printer &rarr; IP. Address <code>" + ip +
          "</code>, protocol <b>HP Jetdirect &ndash; Socket</b> (that's just Apple's name for plain network printing; it works with any brand), then choose your printer's driver.</small></div>";
-    if (!(langAsk && printerReady))   // the orange "new printer" card at the top already has these buttons
-    h += "<div class=card><b>Test print</b><br><small>Label printers speak different languages. Try ZPL first; if nothing comes out or it prints gibberish, try TSPL. "
+    // Folded away once this printer's language is known (confirmed, remembered or a known model); the orange
+    // "new printer" card at the top already has these buttons for a printer it doesn't know yet.
+    bool langKnown = printerReady && !langAsk;
+    if (!(langAsk && printerReady))
+    h += String(langKnown ? "<div class=card><details><summary><b>Test print</b> <small>(this printer uses " + String(cfgLang == "tspl" ? "TSPL" : "ZPL") +
+                            ": open to test again or change)</small></summary>" : "<div class=card><b>Test print</b><br>") + "<small>Label printers speak different languages. Try ZPL first; if nothing comes out or it prints gibberish, try TSPL. "
          "If neither works, that's OK: add the bridge to your computer (above) and print a test page with your printer's own driver. "
          "If the printer stops printing after a test, turn it off and on.</small><br>"
          "<form method=post action=/test style=\"display:inline\"><button>Print ZPL test</button></form> "
          "<form method=post action=/test-tspl style=\"display:inline\"><button>Print TSPL test</button></form>"
          "<br><small>Now using <b>" + String(cfgLang == "tspl" ? "TSPL" : "ZPL") + "</b>. Which test came out right? "
          "<a href=\"/set-lang?l=zpl&back=1\">ZPL</a> &middot; <a href=\"/set-lang?l=tspl&back=1\">TSPL</a> "
-         "(the bridge remembers it for this printer)</small></div>";
+         "(the bridge remembers it for this printer)</small>" + String(langKnown ? "</details>" : "") + "</div>";
     // One label size for every label the bridge draws itself: voice labels and the text / QR buttons.
     h += "<div class=card id=lsize><b>Label size</b> <small>for voice labels and the password, dice, date, counter, Wi-Fi QR and web-link buttons</small>"
          "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><input id=lw type=number step=0.25 min=0.5 max=4 value=" + String(cfgVoiceW, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label width in inches\">"
