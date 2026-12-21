@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.29.3"
+#define FIRMWARE_VERSION "1.30.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1149,7 +1149,7 @@ const char PAGE_HEAD[] PROGMEM = R"HTML(<!doctype html><meta charset="utf-8"><me
 <title>BTL Print Bridge</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2315171d'/%3E%3Crect x='17' y='15' width='30' height='40' rx='4' fill='%23ffbf1f'/%3E%3Crect x='23' y='24' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='32' width='18' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='23' y='40' width='11' height='4' rx='2' fill='%2315171d'/%3E%3Crect x='8' y='9' width='48' height='10' rx='5' fill='%239aa2ae'/%3E%3Crect x='14' y='13' width='36' height='3' rx='1.5' fill='%2315171d'/%3E%3C/svg%3E"><style>body{font:16px system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px;color:#16181d;background:#f3f2ef}
 h1{font-size:24px}.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:12px 0}label{display:block;margin:10px 0 4px;font-weight:600}
 input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;box-sizing:border-box;font:inherit}input[type=checkbox]{width:auto;padding:0;margin:0 8px 0 0;vertical-align:middle}button{margin-top:14px;padding:12px 18px;border:0;border-radius:8px;background:#d9471f;color:#fff;font:600 16px system-ui;cursor:pointer}button[disabled]{opacity:.4;cursor:default}
-.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{margin:8px 0 0}.flr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fll{min-width:120px}.fls{flex:1;min-width:180px;margin:0;padding:10px 12px;text-align:left;font-weight:400;background:transparent;color:inherit;border:1px solid #ccc;border-radius:8px;display:flex;align-items:center}.flt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fls:after{content:"\25BE";margin-left:8px;opacity:.7}.flx{border-left:3px solid #cfcbc2;margin:8px 0 4px 6px;padding:2px 0 4px 12px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.flx{border-color:#3a4048}.fls{border-color:#3a4048!important}small{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
+.ok{color:#137333;font-weight:600}.bad{color:#b3261e;font-weight:600}small{color:#666}.fl{margin:8px 0 0}.flr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.fll{min-width:120px}.fls{flex:1;min-width:180px;margin:0;padding:10px 12px;text-align:left;font-weight:400;background:transparent;color:inherit;border:1px solid #ccc;border-radius:8px;display:flex;align-items:center}.flt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.flo{display:none;flex:1}.brow .flt,.brow form.fl .fll{display:none}.brow .flo{display:inline}.brow .fl{margin:6px 0 0 128px}.fls:after{content:"\25BE";margin-left:8px;opacity:.7}.flx{border-left:3px solid #cfcbc2;margin:8px 0 4px 6px;padding:2px 0 4px 12px}code{background:#eee;padding:2px 5px;border-radius:4px}:root{color-scheme:light dark}@media(prefers-color-scheme:dark){body{background:#121417;color:#eceef1}.card{background:#1b1e23;border-color:#2e333a}.flx{border-color:#3a4048}.fls{border-color:#3a4048!important}small{color:#9aa1ab}code{background:#2e333a}input,textarea,select{background:#121417;color:#eceef1;border-color:#3a4048!important}.ok{color:#5fcf8f}.bad{color:#f08a5d}a{color:#f2c200}}</style><h1>BTL Print Bridge</h1>)HTML";
 
 // "Print text" card: the browser draws the text, turns it into a black-and-white image and
 // sends it in the printer's language (ZPL or TSPL) to /raw, which streams it to the printer.
@@ -2022,58 +2022,37 @@ void handleRoot() {
       h += "<div class=card><b>Voice labels</b> <small>Say a label and it prints, with a BTL Ear board. "
            "<a href=/voice>Voice page</a> (pair an ear there) &middot; <a href=\"https://btltech1.github.io/btl-ear/\" target=_blank>make an ear</a></small></div>";
     flush(); web.sendContent_P(TEXT_TOOL);
-    h += "<div class=card><b>Saved fliers</b><details><summary><small>How saving and printing fliers works</small></summary><small>To save one: click the flier's name box to open it, click <b>Save next print here</b>, then print the flier from your computer to this printer "
-         "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
-         "To print it: click the board's <b>BOOT</b> button 1 to " + String(FLIER_COUNT) + " times quickly for Flier 1 to " + String(FLIER_COUNT) + ". "
-         "Hold the last click for 2 seconds to print the batch, and press again to stop.<br>"
-         "Optional extra buttons: wire each one to a pin and to GND, then choose what it does under <b>Extra buttons</b> below.</small></details>";
+    // Fliers and buttons in one card (1.30.0): one row per wired button. A button set to a flier shows that flier's
+    // Print and options right under it; fliers no button uses are listed at the bottom (the BOOT button's clicks
+    // still print them). The button settings belong to the empty form "bf" (form= attribute), so the flier forms can
+    // sit inside the rows without forms inside forms.
+    h += "<div class=card><b>Fliers and buttons</b><details><summary><small>How this works</small></summary><small>"
+         "<b>Fliers</b> are labels saved on the board. To save one, open a flier's options and click <b>Save next print here</b>, then print it from your computer "
+         "to this printer within " + String(CAPTURE_MINUTES) + " minutes (it's stored instead of printed), or use <b>Load a file here</b>.<br>"
+         "<b>The board's BOOT button</b>: click it 1 to " + String(FLIER_COUNT) + " times quickly for Flier 1 to " + String(FLIER_COUNT) + ". "
+         "Hold the last click for 2 seconds to print that flier's batch; press again to stop.<br>"
+         "<b>Extra buttons</b> (optional): wire a push button between the pin shown and <b>GND</b>, no resistors needed, and pick what it does below. "
+         "Set to a flier: click 3 times for 3 copies (up to " + String(MAX_CLICKS) + "), hold 2 seconds for the batch, press any button to stop. "
+         "The light flashes white for each click it counts.<br>"
+         "Want more than 7 keys, like a 16-key pad? <a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new\" target=_blank rel=noopener>Post a request on GitHub</a> "
+         "with how many keys you want, and I'll try to add it to the firmware when I can.</small></details>";
     if (!fsReady) h += "<p class=bad>Storage isn't available on this board.</p>";
-    for (int n = 1; n <= FLIER_COUNT; n++) {
-      size_t z = flierSize(n);
-      String dis = z ? "" : " disabled";
-      bool waiting = captureSlot == n && millis() < captureUntil;
-      // One row per flier, like the Extra buttons list: click the name box to open that flier's options
-      h += "<form method=post action=/flier class=fl id=f" + String(n) + "><input type=hidden name=n value=" + String(n) + ">"
-           "<div class=flr><small class=fll>Flier " + String(n) + " (" + String(n) + (n == 1 ? " click" : " clicks") + ")</small>"
-           "<button type=button class=fls aria-expanded=" + String(waiting ? "true" : "false") + " title=\"" + htmlEsc(z ? flierLabel(n) : String("Empty: click to set it up")) + "\"><span class=flt>" +
-           (z ? htmlEsc(flierLabel(n)) + " <small>(" + String(z / 1024 + 1) + " KB)</small>" : String("<small>empty, click to set up</small>")) + "</span></button>"
-           "<input name=copies type=number min=1 max=999 value=1 style=\"width:64px;margin:0\"" + dis + " aria-label=\"Copies of flier " + String(n) + " to print now\">"
-           "<button name=do value=print style=margin:0" + dis + ">Print</button></div>"
-           "<div class=flx" + String(waiting ? "" : " hidden") + ">"
-           "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small>Batch (hold the last click):</small>"
-           "<input name=batch type=number min=1 max=999 value=" + String(flierBatch[n]) + " style=\"width:80px\" aria-label=\"Copies when you hold the button\">"
-           "<small>copies</small><button name=do value=rename style=\"margin:0;background:#666\">Save</button></div>"
-           "<label>Name</label><input name=name maxlength=30 placeholder=\"e.g. Menu\" value=\"" + htmlEsc(flierName[n]) + "\">"
-           "<button name=do value=rename style=\"background:#666\">Save name</button> "
-           "<button name=do value=save class=sv style=\"background:#2563c9\">Save next print here</button> "
-           "<button type=button class=lf data-n=" + String(n) + " style=\"background:#2563c9\">Load a file here</button> "
-           "<button name=do value=delete style=\"background:#999\"" + dis + ">Delete flier</button>"
-           "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small>Move to:</small>"
-           "<select name=to style=\"padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\"" + dis + " aria-label=\"Slot to move this flier to\">" + moveOptions(n) + "</select>"
-           "<button name=do value=move style=\"margin:0;background:#666\"" + dis + ">Move</button></div></div>"
-           "<small class=ok id=fw" + String(n) + ">" + (waiting ? String(WAIT_NOTE) : String("")) + "</small></form>";
-      flush();
-    }
-    flush(); web.sendContent_P(FLIER_JS);
-    h += "</div>";
-    if (fsReady) { flush(); web.sendContent_P(FILE_TOOL); flush(); web.sendContent_P(COPY_TOOL); }
-    h += "<div class=card><b>Extra buttons</b> <small>(optional)</small><br><small>Wire a push button between the pin shown and <b>GND</b>. No resistors needed. "
-         "Click to print: click 3 times for 3 copies (up to " + String(MAX_CLICKS) + "). The light flashes white for each click it counts. "
-         "Hold 2 seconds = that flier's batch. Press any button to stop. (The board's BOOT button is different: its clicks pick the flier.)<br>"
-         "Want more than 7 keys, like a 16-key pad? <a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues/new\" target=_blank rel=noopener>Post a request on GitHub</a> with how many keys you want, and I'll try to add it to the firmware when I can.</small><form method=post action=/buttons>";
+    h += "<form id=bf method=post action=/buttons></form>";
+    flush();
     for (int i = 1; i <= FLIER_COUNT; i++) {
-      h += "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small style=\"min-width:150px\">Button " + String(i) + " (GPIO " + String(flierPins[i - 1]) + ")</small>"
+      h += "<div class=brow><div class=flr style=\"margin-top:10px\"><small class=fll>Button " + String(i) + " <small>(GPIO " + String(flierPins[i - 1]) + ")</small></small>"
            "<select name=a" + String(i) + " style=\"flex:1;min-width:180px;padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\" aria-label=\"What button " + String(i) + " does\">";
       for (int k = 1; k <= FLIER_COUNT; k++)
         h += "<option value=" + String(k) + (btnAct[i] == k ? " selected" : "") + ">Print " + (flierName[k].length() ? "Flier " + String(k) + ": " + htmlEsc(flierName[k]) : "Flier " + String(k)) + "</option>";
       h += "<option value=" + String(ACT_REPRINT) + (btnAct[i] == ACT_REPRINT ? " selected" : "") + ">Reprint the last label</option>"
            "<option value=" + String(ACT_STOP) + (btnAct[i] == ACT_STOP ? " selected" : "") + ">Stop printing</option>"
-           "<option value=" + String(ACT_LINK) + (btnAct[i] == ACT_LINK ? " selected" : "") + ">Print text from a web link</option>"
+           "<option value=" + String(ACT_LINK) + (btnAct[i] == ACT_LINK ? " selected" : "") + ">Print text from a web link (custom scripts)</option>"
            "<option value=" + String(ACT_PASS) + (btnAct[i] == ACT_PASS ? " selected" : "") + ">Print a random password</option>"
            "<option value=" + String(ACT_RANDOM) + (btnAct[i] == ACT_RANDOM ? " selected" : "") + ">Roll dice, flip a coin or pick a number</option>"
            "<option value=" + String(ACT_DATE) + (btnAct[i] == ACT_DATE ? " selected" : "") + ">Print today's date (opened / use by)</option>"
            "<option value=" + String(ACT_COUNT) + (btnAct[i] == ACT_COUNT ? " selected" : "") + ">Count up: 1, 2, 3 or A, B, C</option>"
-           "<option value=" + String(ACT_WIFIQR) + (btnAct[i] == ACT_WIFIQR ? " selected" : "") + ">Print a Wi-Fi QR code for guests</option></select>";
+           "<option value=" + String(ACT_WIFIQR) + (btnAct[i] == ACT_WIFIQR ? " selected" : "") + ">Print a Wi-Fi QR code for guests</option></select>"
+           "<small class=ok id=bs" + String(i) + "></small></div><div class=fhere></div>";
       const BtnCfg &c = bcfg[i]; String I = String(i);
       auto box = [&](int act, const String &inner) {
         return "<div class=bx data-a=" + String(act) + " style=\"flex-basis:100%;display:" + String(btnAct[i] == act ? "flex" : "none") +
@@ -2105,30 +2084,77 @@ void handleRoot() {
                            "<small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\">"
                            "<small>Leave the network blank to use this bridge's own Wi-Fi. The password stays on this board (not in backups).</small>");
       h += "</div>";
+      h.replace("<input name=", "<input form=bf name="); h.replace("<select name=", "<select form=bf name="); h.replace("<button name=creset", "<button form=bf name=creset");
       flush();
     }
+    // Fliers no button is set to (moved into the rows by the script below)
+    h += "<div id=flpool style=\"margin-top:14px\"><div id=flph><b>Other fliers</b> <small>(no button is set to these; the board's BOOT button still prints them by its clicks)</small></div>";
+    if (!fsReady) h += "<p class=bad>Storage isn't available on this board.</p>";
+    flush();
+    for (int n = 1; n <= FLIER_COUNT; n++) {
+      size_t z = flierSize(n);
+      String dis = z ? "" : " disabled";
+      bool waiting = captureSlot == n && millis() < captureUntil;
+      // One row per flier, like the Extra buttons list: click the name box to open that flier's options
+      h += "<form method=post action=/flier class=fl id=f" + String(n) + "><input type=hidden name=n value=" + String(n) + ">"
+           "<div class=flr><small class=fll>Flier " + String(n) + " (" + String(n) + (n == 1 ? " click" : " clicks") + ")</small>"
+           "<button type=button class=fls aria-expanded=" + String(waiting ? "true" : "false") + " title=\"" + htmlEsc(z ? flierLabel(n) : String("Empty: click to set it up")) + "\"><span class=flt>" +
+           (z ? htmlEsc(flierLabel(n)) + " <small>(" + String(z / 1024 + 1) + " KB)</small>" : String("<small>empty, click to set up</small>")) + "</span>"
+           "<span class=flo>" + String(z ? "Flier " : "Set up Flier ") + String(n) + " <small>(" + String(z ? String(z / 1024 + 1) + " KB, " : String("")) + "BOOT: " + String(n) + (n == 1 ? " click" : " clicks") + ")</small></span></button>"
+           "<input name=copies type=number min=1 max=999 value=1 style=\"width:64px;margin:0\"" + dis + " aria-label=\"Copies of flier " + String(n) + " to print now\">"
+           "<button name=do value=print style=margin:0" + dis + ">Print</button></div>"
+           "<div class=flx" + String(waiting ? "" : " hidden") + ">"
+           "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small>Batch (hold the last click):</small>"
+           "<input name=batch type=number min=1 max=999 value=" + String(flierBatch[n]) + " style=\"width:80px\" aria-label=\"Copies when you hold the button\">"
+           "<small>copies</small><button name=do value=rename style=\"margin:0;background:#666\">Save</button></div>"
+           "<label>Name</label><input name=name maxlength=30 placeholder=\"e.g. Menu\" value=\"" + htmlEsc(flierName[n]) + "\">"
+           "<button name=do value=rename style=\"background:#666\">Save name</button> "
+           "<button name=do value=save class=sv style=\"background:#2563c9\">Save next print here</button> "
+           "<button type=button class=lf data-n=" + String(n) + " style=\"background:#2563c9\">Load a file here</button> "
+           "<button name=do value=delete style=\"background:#999\"" + dis + ">Delete flier</button>"
+           "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><small>Move to:</small>"
+           "<select name=to style=\"padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\"" + dis + " aria-label=\"Slot to move this flier to\">" + moveOptions(n) + "</select>"
+           "<button name=do value=move style=\"margin:0;background:#666\"" + dis + ">Move</button></div></div>"
+           "<small class=ok id=fw" + String(n) + ">" + (waiting ? String(WAIT_NOTE) : String("")) + "</small></form>";
+      flush();
+    }
+    h += "</div>";
+    flush(); web.sendContent_P(FLIER_JS);
     {
       static const char *TZ[][2] = {{"PST8PDT,M3.2.0,M11.1.0", "Pacific"}, {"MST7MDT,M3.2.0,M11.1.0", "Mountain"}, {"MST7", "Arizona"},
                                     {"CST6CDT,M3.2.0,M11.1.0", "Central"}, {"EST5EDT,M3.2.0,M11.1.0", "Eastern"}, {"AKST9AKDT,M3.2.0,M11.1.0", "Alaska"},
                                     {"HST10", "Hawaii"}, {"GMT0BST,M3.5.0/1,M10.5.0", "UK"}, {"CET-1CEST,M3.5.0,M10.5.0/3", "Central Europe"}, {"UTC0", "UTC"}};
-      h += "<div id=tzrow style=\"display:none;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px\"><small>Time zone for date stamps</small><select name=tz style=\"padding:8px;border:1px solid #ccc;border-radius:8px;font:inherit\">";
+      h += "<div id=tzrow style=\"display:none;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px\"><small>Time zone for date stamps</small><select form=bf name=tz style=\"padding:8px;border:1px solid #ccc;border-radius:8px;font:inherit\">";
       for (auto &z : TZ) h += "<option value=\"" + String(z[0]) + "\"" + (cfgTz == z[0] ? " selected" : "") + ">" + z[1] + "</option>";
       h += "</select></div>";
     }
-    h += "<input type=hidden name=dblf value=1><label style=\"display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:400\"><input type=checkbox name=dbl value=1" + String(cfgDblReprint ? " checked" : "") +
+    h += "<input form=bf type=hidden name=dblf value=1><label style=\"display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:400\"><input form=bf type=checkbox name=dbl value=1" + String(cfgDblReprint ? " checked" : "") +
          " style=\"width:auto;margin:0\"><small>Double-click prints the last label again (password, dice, date, counter, Wi-Fi QR and web-link buttons). "
          "Off: each click prints a new one, so 3 clicks = 3 new labels.</small></label>";
-    h += "<script>(function(){function upd(){var d=false;document.querySelectorAll('select[name^=a]').forEach(function(s){if(s.value=='" + String(ACT_DATE) + "')d=true;"
-         "s.closest('div').querySelectorAll('.bx').forEach(function(b){b.style.display=b.dataset.a==s.value?'flex':'none'})});document.getElementById('tzrow').style.display=d?'flex':'none'}"
-         "document.querySelectorAll('select[name^=a]').forEach(function(s){s.addEventListener('change',upd)});upd()})()</script>";
-    h += "<button>Save buttons</button></form><small>Reprint repeats the last label sent from a computer, this page or the order queue. "
+    h += "<script>(function(){var A=document.querySelectorAll('.brow select[name^=a]'),pool=document.getElementById('flpool'),ph=document.getElementById('flph');"
+         // each row shows the settings of what its button does; a flier's own Print and options move under the first button set to it
+         "function place(){var used={},n=0;document.querySelectorAll('form.fl').forEach(function(f){pool.appendChild(f)});"
+         "A.forEach(function(s,i){var r=s.closest('.brow'),slot=r.querySelector('.fhere'),v=+s.value;slot.textContent='';"
+         "r.querySelectorAll('.bx').forEach(function(b){b.style.display=b.dataset.a==s.value?'flex':'none'});"
+         "if(v>=1&&v<=" + String(FLIER_COUNT) + "){if(used[v]){var m=document.createElement('small');m.textContent='Same flier as Button '+used[v]+': its Print and options are there.';slot.appendChild(m)}"
+         "else{used[v]=i+1;var f=document.getElementById('f'+v);if(f)slot.appendChild(f)}}});"
+         "pool.querySelectorAll('form.fl').forEach(function(){n++});ph.style.display=n?'':'none';"
+         "var d=false;A.forEach(function(s){if(s.value=='" + String(ACT_DATE) + "')d=true});document.getElementById('tzrow').style.display=d?'flex':'none'}"
+         "A.forEach(function(s,i){s.addEventListener('change',function(){place();var v=+s.value,f=document.getElementById('f'+v);"
+         "if(v>=1&&v<=" + String(FLIER_COUNT) + "&&f&&f.closest('.brow')==s.closest('.brow')){f.querySelector('.flx').hidden=false;f.querySelector('.fls').setAttribute('aria-expanded',true)}"
+         "var m=document.getElementById('bs'+(i+1));m.textContent='saving...';"
+         "fetch('/buttons',{method:'POST',body:new URLSearchParams(new FormData(document.getElementById('bf'))),redirect:'manual'}).then(function(){m.textContent='saved'})"
+         ".catch(function(){m.textContent='not saved: is the bridge reachable?'})})});place()})()</script>";
+    h += "<button form=bf>Save button settings</button><br><small>A button's menu saves by itself when you change it; this saves the settings under it.</small>"
+         "<details><summary><small>About the button choices</small></summary><small>Reprint repeats the last label sent from a computer, this page or the order queue. "
          "While a button is set to Reprint, the board keeps that one label in memory until it restarts.<br>"
          "<span title=\"" LINK_TIP "\">Print text from a web link: the bridge opens the link when the button is pressed and prints the text it gets back, "
          "for example a weather report, a quote of the day or your own script. It prints at the size set under Label size below. "
          "Only that button reaches the internet, and only when pressed.</span><br>"
          "Password, dice, date, counter and Wi-Fi QR buttons work without the internet (the date needs it once, to set the clock). "
          "They print at the size set under Label size below. Click once for a new label; with the box above ticked, <b>double-click to print the last one again</b> "
-         "(the same password, roll or number). Hold a counter button 2 seconds to start it over. (This is only for these wired buttons: the board's BOOT button still just picks Flier 1 to " + String(FLIER_COUNT) + " by its clicks.)</small></div>";
+         "(the same password, roll or number). Hold a counter button 2 seconds to start it over. (This is only for these wired buttons: the board's BOOT button still just picks Flier 1 to " + String(FLIER_COUNT) + " by its clicks.)</small></details></div>";
+    if (fsReady) { flush(); web.sendContent_P(FILE_TOOL); flush(); web.sendContent_P(COPY_TOOL); }
     // One label size for every label the bridge draws itself: voice labels and the text / QR buttons.
     h += "<div class=card id=lsize><b>Label size</b> <small>for voice labels and the password, dice, date, counter, Wi-Fi QR and web-link buttons</small>"
          "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><input id=lw type=number step=0.25 min=0.5 max=4 value=" + String(cfgVoiceW, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label width in inches\">"
