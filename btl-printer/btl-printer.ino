@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.30.0"
+#define FIRMWARE_VERSION "1.30.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2014,6 +2014,14 @@ void handleRoot() {
          "<br><small>Now using <b>" + String(cfgLang == "tspl" ? "TSPL" : "ZPL") + "</b>. Which test came out right? "
          "<a href=\"/set-lang?l=zpl&back=1\">ZPL</a> &middot; <a href=\"/set-lang?l=tspl&back=1\">TSPL</a> "
          "(the bridge remembers it for this printer)</small></div>";
+    // One label size for every label the bridge draws itself: voice labels and the text / QR buttons.
+    h += "<div class=card id=lsize><b>Label size</b> <small>for voice labels and the password, dice, date, counter, Wi-Fi QR and web-link buttons</small>"
+         "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><input id=lw type=number step=0.25 min=0.5 max=4 value=" + String(cfgVoiceW, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label width in inches\">"
+         "&times;<input id=lh type=number step=0.25 min=0.5 max=12 value=" + String(cfgVoiceH, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label height in inches\"><small>inches (width &times; length)</small><small id=ls class=ok></small></div>"
+         "<label style=\"display:flex;gap:8px;align-items:center;margin-top:8px;font-weight:400\"><input type=checkbox id=lf style=\"width:auto;margin:0\"" + String(cfgVoiceFlip ? " checked" : "") + "><small>Turn labels 180&deg; (if they come out upside down)</small></label>"
+         "<small>Saved flier and Print a file labels keep their own size.</small>"
+         "<script>(function(){var g=function(i){return document.getElementById(i)};function sv(q){fetch('/voice-set?'+q).then(function(r){g('ls').textContent=r.ok?'saved':'not saved'}).catch(function(){g('ls').textContent='not saved'})}"
+         "g('lw').onchange=g('lh').onchange=function(){sv('w='+g('lw').value+'&h='+g('lh').value)};g('lf').onchange=function(){sv('flip='+(g('lf').checked?1:0))}})()</script></div>";
     if (earPaired || earSeen)
       h += "<div class=card><b>Voice labels</b> <small>" + String(earListening ? "listening..." : earActive() ? "ear board connected" : "ear board paired") +
            (earName.length() ? " (" + htmlEsc(earName) + ")" : String("")) +
@@ -2149,20 +2157,12 @@ void handleRoot() {
          "<details><summary><small>About the button choices</small></summary><small>Reprint repeats the last label sent from a computer, this page or the order queue. "
          "While a button is set to Reprint, the board keeps that one label in memory until it restarts.<br>"
          "<span title=\"" LINK_TIP "\">Print text from a web link: the bridge opens the link when the button is pressed and prints the text it gets back, "
-         "for example a weather report, a quote of the day or your own script. It prints at the size set under Label size below. "
+         "for example a weather report, a quote of the day or your own script. It prints at the size set under Label size above. "
          "Only that button reaches the internet, and only when pressed.</span><br>"
          "Password, dice, date, counter and Wi-Fi QR buttons work without the internet (the date needs it once, to set the clock). "
-         "They print at the size set under Label size below. Click once for a new label; with the box above ticked, <b>double-click to print the last one again</b> "
+         "They print at the size set under Label size above. Click once for a new label; with the box above ticked, <b>double-click to print the last one again</b> "
          "(the same password, roll or number). Hold a counter button 2 seconds to start it over. (This is only for these wired buttons: the board's BOOT button still just picks Flier 1 to " + String(FLIER_COUNT) + " by its clicks.)</small></details></div>";
     if (fsReady) { flush(); web.sendContent_P(FILE_TOOL); flush(); web.sendContent_P(COPY_TOOL); }
-    // One label size for every label the bridge draws itself: voice labels and the text / QR buttons.
-    h += "<div class=card id=lsize><b>Label size</b> <small>for voice labels and the password, dice, date, counter, Wi-Fi QR and web-link buttons</small>"
-         "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><input id=lw type=number step=0.25 min=0.5 max=4 value=" + String(cfgVoiceW, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label width in inches\">"
-         "&times;<input id=lh type=number step=0.25 min=0.5 max=12 value=" + String(cfgVoiceH, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label height in inches\"><small>inches (width &times; length)</small><small id=ls class=ok></small></div>"
-         "<label style=\"display:flex;gap:8px;align-items:center;margin-top:8px;font-weight:400\"><input type=checkbox id=lf style=\"width:auto;margin:0\"" + String(cfgVoiceFlip ? " checked" : "") + "><small>Turn labels 180&deg; (if they come out upside down)</small></label>"
-         "<small>Saved flier and Print a file labels keep their own size.</small>"
-         "<script>(function(){var g=function(i){return document.getElementById(i)};function sv(q){fetch('/voice-set?'+q).then(function(r){g('ls').textContent=r.ok?'saved':'not saved'}).catch(function(){g('ls').textContent='not saved'})}"
-         "g('lw').onchange=g('lh').onchange=function(){sv('w='+g('lw').value+'&h='+g('lh').value)};g('lf').onchange=function(){sv('flip='+(g('lf').checked?1:0))}})()</script></div>";
   }
   flush();
   h += "<div class=card><form method=post action=/save><b>Settings</b>"
@@ -2189,6 +2189,9 @@ void handleRoot() {
   flush(); web.sendContent_P(PIN_TOOL);
   if (!setupMode) { flush(); web.sendContent_P(STAMP_TOOL); }   // for people without automatic labels, so it sits low on the page
   flush(); web.sendContent_P(LOG_TOOL);
+  h += "<p style=\"margin:18px 4px 30px;text-align:center\"><small>Found a problem or have an idea? "
+       "<a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues\" target=_blank rel=noopener>Report it on GitHub</a> "
+       "(paste the Troubleshooting log above into it if something isn't working).</small></p>";
   flush();
   web.sendContent("");
 }
