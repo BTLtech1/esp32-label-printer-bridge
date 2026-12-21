@@ -135,7 +135,7 @@ hotspot). Hold the ear board's BOOT button, say the label, let go.
 
 1. Open the bridge's page, then **Voice page** (or go to `http://<your bridge>/voice`), and tap **Pair**.
 2. Switch the ear board on within 5 minutes. The voice page shows "paired".
-3. Set the label size there. Each label prints the words as big as they fit.
+3. Set the label size under **Label size** on the bridge's main page (shared with the button labels). Each label prints the words as big as they fit.
 
 With more than one ear board, give each a name on the voice page (**Name this ear**, for example "Kitchen
 ear"): it shows next to the board's address, on the main page and on the Compare page. The bridge remembers the
@@ -190,14 +190,16 @@ Want real buttons? Wire any momentary push button (arcade buttons, big dome butt
 
 By default button 1 prints Flier 1 and so on. Under **Extra buttons** on the bridge's page you can set any button to print a different flier, **reprint the last label**, **stop printing**, **print text from a web link**, or one of the built-in buttons below (password, dice, date, counter, Wi-Fi QR). Reprint repeats the last label sent from a computer, the page or the order queue; while a button is set to it, the board keeps that one label in memory until it restarts.
 
-**Print text from a web link:** give the button a web address. When it's pressed, the bridge opens the link and prints the text it gets back, fitted to the label size set on the Voice page (click 3 times for 3 copies). Use a page that answers in plain text, for example a weather report, a quote of the day, or your own script. HTML pages have their tags stripped, which works for simple pages. Only that button reaches the internet, and only when pressed; if the link fails, the light flashes red and the log says why.
+**Print text from a web link:** give the button a web address. When it's pressed, the bridge opens the link and prints the text it gets back, fitted to the size set under **Label size** on the bridge's page. Use a page that answers in plain text, for example a weather report, a quote of the day, or your own script. HTML pages have their tags stripped, which works for simple pages. Only that button reaches the internet, and only when pressed; if the link fails, the light flashes red and the log says why.
 
-**Built-in buttons** (no internet needed, also printed on the Voice page's label size):
+**Built-in buttons** (no internet needed, also printed at the **Label size**):
 - **Print a random password:** made on the board from its hardware random number generator, with no look-alike characters (0/O, 1/l). Never logged or sent anywhere.
 - **Roll dice, flip a coin or pick a number** between two numbers you choose.
 - **Print today's date:** for example "Opened Dec 21 2026", with an optional "Use by" line some days later. The bridge sets its clock from internet time servers once it's on Wi-Fi (only while a button uses this); pick your time zone under the buttons.
 - **Count up:** numbers (1, 2, 3), letters (A … Z, AA, AB) or letter + number (A1 … A10, B1), with an optional prefix like "BIN ". Set the next value on the page, click **Start over**, or hold the button 2 seconds (the light flashes green).
 - **Print a Wi-Fi QR code for guests:** phones scan it to join. Uses this bridge's own Wi-Fi, or a guest network you enter; that password stays on the board and isn't put in backups.
+
+**Label size:** one setting on the bridge's main page (width × length in inches, and "turn 180°") is used for voice labels and all of these buttons. Saved fliers and Print a file keep their own size.
 
 Click once for a new label; **double-click to print the last one again** (the same password, roll or counter number; each extra click is one more copy). The web-link button works the same way, without fetching again. Prefer clicks to mean copies (3 clicks = 3 new labels)? Untick **Double-click prints the last label again** under the buttons. The board's BOOT button isn't affected either way: its clicks still pick the flier.
 

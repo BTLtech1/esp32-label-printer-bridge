@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.29.0"
+#define FIRMWARE_VERSION "1.29.2"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -582,7 +582,7 @@ String btnLast[FLIER_COUNT + 1];          // what each built-in / link button pr
 bool validAct(int a) { return (a >= ACT_REPRINT && a <= ACT_WIFIQR) || (a >= 1 && a <= FLIER_COUNT); }
 bool validUrl(const String &u) { return u.length() < 300 && (u.startsWith("http://") || u.startsWith("https://")); }
 volatile int linkPending = 0, linkCopies = 0;   // a button set to "Print from a link" was pressed
-#define LINK_TIP "The bridge opens this link when the button is pressed and prints the text it gets back, fitted to the voice label size. Use a page that answers in plain text, for example a weather report, a quote of the day or your own script. Double-click to print the last text again."
+#define LINK_TIP "The bridge opens this link when the button is pressed and prints the text it gets back, fitted to the label size set under Label size. Use a page that answers in plain text, for example a weather report, a quote of the day or your own script. Double-click to print the last text again."
 
 void lastBegin() {
   lastRec = false;
@@ -751,6 +751,7 @@ void serviceButtons() {
 }
 
 extern bool setupMode;
+extern float cfgVoiceW, cfgVoiceH; extern bool cfgVoiceFlip;   // the shared Label size (voice labels and text buttons)
 extern bool earListening, earSeen, earPaired;   // voice labels: the ear board's BOOT is held / it has talked / it's paired
 extern String earName;                          // the paired ear board's nickname ("Kitchen ear"), empty = none
 bool earActive();
@@ -1944,7 +1945,15 @@ setTimeout(function(){b.disabled=true;b.textContent='Working...'},0)})});
 if(document.querySelector('form.fl small[id^=fw]:not(:empty)'))watch()})()</script>)HTML";
 
 void handleRoot() {
+  // The page is sent in pieces as it's built. Built whole it grew past what the board could hold in one
+  // piece of memory, and then the start of the page (with its styles) was lost (1.29.0).
+  web.sendHeader("Cache-Control", "no-store");
+  web.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  web.send(200, "text/html", "");
   String h = FPSTR(PAGE_HEAD);
+  h.reserve(12000);
+  auto flush = [&]() { if (h.length()) { web.sendContent(h); h = ""; } };
+  flush();
   h += "<div class=card id=st>" + statusHtml() + "</div>"
        "<script>setInterval(()=>fetch('/status',{signal:AbortSignal.timeout(4000)}).then(r=>r.text()).then(t=>document.getElementById('st').innerHTML=t).catch(()=>{document.getElementById('st').innerHTML='<b class=bad>Can\\'t reach this board.</b><br><small>Is it unplugged, restarting or off the Wi-Fi? This updates by itself when it\\'s back.</small>'}),3000)</script>";
   if (!setupMode) {
@@ -2013,7 +2022,7 @@ void handleRoot() {
     else   // always findable: pairing an ear starts on the voice page
       h += "<div class=card><b>Voice labels</b> <small>Say a label and it prints, with a BTL Ear board. "
            "<a href=/voice>Voice page</a> (pair an ear there) &middot; <a href=\"https://btltech1.github.io/btl-ear/\" target=_blank>make an ear</a></small></div>";
-    h += FPSTR(TEXT_TOOL);
+    flush(); web.sendContent_P(TEXT_TOOL);
     h += "<div class=card><b>Saved fliers</b><details><summary><small>How saving and printing fliers works</small></summary><small>To save one: click the flier's name box to open it, click <b>Save next print here</b>, then print the flier from your computer to this printer "
          "within " + String(CAPTURE_MINUTES) + " minutes. It's stored instead of printed.<br>"
          "To print it: click the board's <b>BOOT</b> button 1 to " + String(FLIER_COUNT) + " times quickly for Flier 1 to " + String(FLIER_COUNT) + ". "
@@ -2044,10 +2053,11 @@ void handleRoot() {
            "<select name=to style=\"padding:10px;border:1px solid #ccc;border-radius:8px;font:inherit\"" + dis + " aria-label=\"Slot to move this flier to\">" + moveOptions(n) + "</select>"
            "<button name=do value=move style=\"margin:0;background:#666\"" + dis + ">Move</button></div></div>"
            "<small class=ok id=fw" + String(n) + ">" + (waiting ? String(WAIT_NOTE) : String("")) + "</small></form>";
+      flush();
     }
-    h += FPSTR(FLIER_JS);
+    flush(); web.sendContent_P(FLIER_JS);
     h += "</div>";
-    if (fsReady) { h += FPSTR(FILE_TOOL); h += FPSTR(COPY_TOOL); }
+    if (fsReady) { flush(); web.sendContent_P(FILE_TOOL); flush(); web.sendContent_P(COPY_TOOL); }
     h += "<div class=card><b>Extra buttons</b> <small>(optional)</small><br><small>Wire a push button between the pin shown and <b>GND</b>. No resistors needed. "
          "Click to print: click 3 times for 3 copies (up to " + String(MAX_CLICKS) + "). The light flashes white for each click it counts. "
          "Hold 2 seconds = that flier's batch. Press any button to stop. (The board's BOOT button is different: its clicks pick the flier.)<br>"
@@ -2096,6 +2106,7 @@ void handleRoot() {
                            "<small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\">"
                            "<small>Leave the network blank to use this bridge's own Wi-Fi. The password stays on this board (not in backups).</small>");
       h += "</div>";
+      flush();
     }
     {
       static const char *TZ[][2] = {{"PST8PDT,M3.2.0,M11.1.0", "Pacific"}, {"MST7MDT,M3.2.0,M11.1.0", "Mountain"}, {"MST7", "Arizona"},
@@ -2114,12 +2125,21 @@ void handleRoot() {
     h += "<button>Save buttons</button></form><small>Reprint repeats the last label sent from a computer, this page or the order queue. "
          "While a button is set to Reprint, the board keeps that one label in memory until it restarts.<br>"
          "<span title=\"" LINK_TIP "\">Print text from a web link: the bridge opens the link when the button is pressed and prints the text it gets back, "
-         "for example a weather report, a quote of the day or your own script. It uses the label size from the <a href=/voice>Voice page</a>. "
+         "for example a weather report, a quote of the day or your own script. It prints at the size set under Label size below. "
          "Only that button reaches the internet, and only when pressed.</span><br>"
          "Password, dice, date, counter and Wi-Fi QR buttons work without the internet (the date needs it once, to set the clock). "
-         "They print on the same label size. Click once for a new label; with the box above ticked, <b>double-click to print the last one again</b> "
+         "They print at the size set under Label size below. Click once for a new label; with the box above ticked, <b>double-click to print the last one again</b> "
          "(the same password, roll or number). Hold a counter button 2 seconds to start it over. (This is only for these wired buttons: the board's BOOT button still just picks Flier 1 to " + String(FLIER_COUNT) + " by its clicks.)</small></div>";
+    // One label size for every label the bridge draws itself: voice labels and the text / QR buttons.
+    h += "<div class=card id=lsize><b>Label size</b> <small>for voice labels and the password, dice, date, counter, Wi-Fi QR and web-link buttons</small>"
+         "<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px\"><input id=lw type=number step=0.25 min=0.5 max=4 value=" + String(cfgVoiceW, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label width in inches\">"
+         "&times;<input id=lh type=number step=0.25 min=0.5 max=12 value=" + String(cfgVoiceH, 2) + " style=\"width:80px;margin:0\" aria-label=\"Label height in inches\"><small>inches (width &times; length)</small><small id=ls class=ok></small></div>"
+         "<label style=\"display:flex;gap:8px;align-items:center;margin-top:8px;font-weight:400\"><input type=checkbox id=lf style=\"width:auto;margin:0\"" + String(cfgVoiceFlip ? " checked" : "") + "><small>Turn labels 180&deg; (if they come out upside down)</small></label>"
+         "<small>Saved flier and Print a file labels keep their own size.</small>"
+         "<script>(function(){var g=function(i){return document.getElementById(i)};function sv(q){fetch('/voice-set?'+q).then(function(r){g('ls').textContent=r.ok?'saved':'not saved'}).catch(function(){g('ls').textContent='not saved'})}"
+         "g('lw').onchange=g('lh').onchange=function(){sv('w='+g('lw').value+'&h='+g('lh').value)};g('lf').onchange=function(){sv('flip='+(g('lf').checked?1:0))}})()</script></div>";
   }
+  flush();
   h += "<div class=card><form method=post action=/save><b>Settings</b>"
        "<label>Wi-Fi name</label><input name=ssid value=\"" + htmlEsc(cfgSsid) + "\" required>"
        "<label>Wi-Fi password</label><input name=pass type=password placeholder=\"(unchanged)\">"
@@ -2141,10 +2161,11 @@ void handleRoot() {
        "If the old board still works, use <b>Move everything to that board</b> on the old board's page instead: it copies the fliers and settings too. "
        "This board's own name is " + factoryName + ".</small>"
        "<button>Save and restart</button></form></div>";
-  h += FPSTR(PIN_TOOL);
-  if (!setupMode) h += FPSTR(STAMP_TOOL);   // for people without automatic labels, so it sits low on the page
-  h += FPSTR(LOG_TOOL);
-  web.send(200, "text/html", h);
+  flush(); web.sendContent_P(PIN_TOOL);
+  if (!setupMode) { flush(); web.sendContent_P(STAMP_TOOL); }   // for people without automatic labels, so it sits low on the page
+  flush(); web.sendContent_P(LOG_TOOL);
+  flush();
+  web.sendContent("");
 }
 
 void handleSave() {
@@ -2693,7 +2714,7 @@ static String linkText(const String &raw) {
   if (o.length() > 200) { int c = o.lastIndexOf(' ', 200); o = o.substring(0, c > 120 ? c : 200); }
   return o;
 }
-// ---- built-in button actions (printed on the voice label size)
+// ---- built-in button actions (printed at the shared Label size, same as voice labels)
 // Unbiased random number 0..n-1 from the chip's hardware random number generator.
 static uint32_t rnd(uint32_t n) { if (n < 2) return 0; uint32_t lim = UINT32_MAX - UINT32_MAX % n, r; do r = esp_random(); while (r >= lim); return r % n; }
 // No look-alike characters (0/O/o, 1/l/I), and at least one capital, small letter, number and symbol.
@@ -2793,7 +2814,7 @@ static void serviceBuiltIn(int k, int copies) {
   }
   if (a == ACT_COUNT && done) { Preferences p; p.begin("btl", false); putBtnInt(p, "cn", k, c.cnext); p.end(); }
   if (done) logEvent("Button " + String(k) + " printed " + (a == ACT_PASS ? (done > 1 ? String(done) + " passwords (not logged)" : String("a password (not logged)")) : shown));
-  else { redUntil = millis() + 700; logEvent("Button " + String(k) + " FAILED (" + String(printerReady ? "doesn't fit the label size set on the Voice page" : "printer not ready") + ")"); }
+  else { redUntil = millis() + 700; logEvent("Button " + String(k) + " FAILED (" + String(printerReady ? "doesn't fit the label size set under Label size" : "printer not ready") + ")"); }
 }
 void serviceLink() {
   if (countResetPending) {
@@ -3097,19 +3118,15 @@ const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <sm
 <div style="margin-top:12px">Ear board: <span id=em>checking...</span> <button id=emp type=button style="display:none">Pair</button> <button id=emf type=button style="display:none">Forget</button><br><small id=es></small></div>
 <div id=enr style="margin-top:8px;display:none">Name this ear <input id=en maxlength=24 placeholder="for example: Kitchen ear" style="width:200px"> <button id=ens type=button>Save</button> <small id=enm></small><br><small id=ek></small></div>
 <label style="display:block;margin-top:12px;font-weight:400"><input type=checkbox id=vp> Print what it hears</label>
-<label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vf> Flip labels upside down (so they come out readable)</label>
 <label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vd> Write numbers as digits (12, not twelve)</label>
-<div style="margin-top:10px">Label <input id=vw type=number step=0.25 min=0.5 max=4 style="width:70px"> &times; <input id=vh type=number step=0.25 min=0.5 max=12 style="width:70px"> in <small id=vs></small></div>
+<div style="margin-top:10px"><small>Labels print at <b id=vsz>...</b>. Change it under <a href="/#lsize">Label size</a> on the bridge's main page (it's shared with the button labels).</small></div>
 <div style="margin-top:12px">Ear firmware: <span id=ev>checking...</span> <button id=eu type=button style="display:none">Update the ear</button> <small id=eum></small></div>
 <div style="margin-top:8px"><small>To change the ear's speech model, plug the ear into a computer by USB and install from <a href="https://btltech1.github.io/btl-ear/" target=_blank>the standard ear page</a> or <a href="https://btltech1.github.io/btl-ear/babytalk/" target=_blank>the BabyTalk ear page</a>. <span id=sm></span>(Update the ear, above, keeps the model it has.)</small></div>
 <div style="margin-top:12px"><small><a href=/compare>Compare two ears</a> (two speech models side by side)</small></div>
 <div id=vo style="margin-top:12px;font-size:15px"></div></div>
 <script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true;
 $('vp').onchange=function(){fetch('/voice-set?print='+(this.checked?1:0))};
-$('vf').onchange=function(){fetch('/voice-set?flip='+(this.checked?1:0))};
 $('vd').onchange=function(){fetch('/voice-set?digits='+(this.checked?1:0))};
-function sz(){fetch('/voice-set?w='+$('vw').value+'&h='+$('vh').value).then(function(){$('vs').textContent='saved'})}
-$('vw').onchange=sz;$('vh').onchange=sz;
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
 $('emf').onclick=function(){if(confirm('Forget this ear board? You can pair it (or another one) again after. Its name is kept.'))fetch('/voice-set?forgetear=1')};
 var shown=null;   // the ear (address and name) the name box was last filled for: it isn't refilled while you type
@@ -3135,7 +3152,7 @@ function row(j){var d=document.createElement('div');d.style.cssText='padding:6px
 var b=document.createElement('b');b.textContent=j.text?'"'+j.text+'"':'(nothing)';d.append(b);
 var s=document.createElement('small');s.textContent=(j.by?' ('+j.by+')':'')+(j.printed?', printed.':'.')+(j.note?' '+j.note:'');d.append(s);return d}
 function tick(){fetch('/voice.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-if(first){first=false;$('vp').checked=j.print;$('vf').checked=j.flip;$('vd').checked=j.digits;$('vw').value=j.w;$('vh').value=j.h;last=j.seq}
+if(first){first=false;$('vp').checked=j.print;$('vd').checked=j.digits;last=j.seq}$('vsz').textContent=(+j.w)+' \u00d7 '+(+j.h)+' in'+(j.flip?', turned 180\u00b0':'');
 $('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+(j.earname?': '+j.earname:'')+' ('+j.earmac+')':j.pairing>0?'pairing: make sure the ear board is switched on ('+j.pairing+' s left)':'not paired';
 $('emp').style.display=j.earmac||j.pairing>0?'none':'';$('emf').style.display=j.earmac?'':'none';
 $('enr').style.display=j.earmac?'':'none';$('ek').textContent=j.earmac?kind(j.earver):'';
