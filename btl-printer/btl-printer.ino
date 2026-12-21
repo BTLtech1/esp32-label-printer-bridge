@@ -37,9 +37,11 @@
 #endif
 #include "config.h"
 #include "numwords.h"
-#include "improv_serial.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
+#include "improv_serial.h"
+#include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
+#include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.28.1"
+#define FIRMWARE_VERSION "1.29.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -401,7 +403,8 @@ bool lastRec = false, lastFresh = false, lastOver = false, lastValid = false;
 volatile int reprintPending = 0;        // how many reprints a button asked for
 #define MAX_CLICKS 20                   // most copies a wired button counts (a bouncing key can't run off a roll)
 uint32_t blinkUntil = 0;                // status light flashes white while > millis(): one flash per counted click
-uint32_t redUntil = 0;                  // status light flashes red: a button asked for a flier slot that's empty
+uint32_t redUntil = 0, greenUntil = 0;   // green flash: a counter was reset
+uint32_t redUntilUnused = 0;                  // status light flashes red: a button asked for a flier slot that's empty
 bool booting = true;                    // still starting up (joining Wi-Fi): status light shows cyan
 
 bool printerWrite(const uint8_t *data, size_t len) {
@@ -558,12 +561,28 @@ int flierBatch[FLIER_COUNT + 1];   // copies printed by holding the button
 #define ACT_REPRINT 100
 #define ACT_STOP    101
 #define ACT_LINK    102   // print the text a web address sends back (btnUrl)
+#define ACT_PASS    103   // print a random password (made on the board, nothing goes online)
+#define ACT_RANDOM  104   // dice, coin flip or a random number
+#define ACT_DATE    105   // today's date, with an optional "use by" date
+#define ACT_COUNT   106   // a counter: 1, 2, 3 / A, B, C / A1, A2 ... (hold the button to reset)
+#define ACT_WIFIQR  107   // a QR code guests scan to join the Wi-Fi
 int btnAct[FLIER_COUNT + 1];
 String btnUrl[FLIER_COUNT + 1];
-bool validAct(int a) { return a == ACT_REPRINT || a == ACT_STOP || a == ACT_LINK || (a >= 1 && a <= FLIER_COUNT); }
+// Settings for the built-in actions, one set per button. Field names double as the page's form names and
+// the stored settings' keys (plus the button number): dw3 = button 3's date words, and so on.
+struct BtnCfg {
+  String words = "Opened", prefix, wname, wpass;
+  int days = 0, cnext = 1, cfmt = 0, cper = 10, plen = 16, rmode = 0, rlo = 1, rhi = 100;
+};
+BtnCfg bcfg[FLIER_COUNT + 1];
+String cfgTz = "PST8PDT,M3.2.0,M11.1.0";   // time zone for date stamps
+volatile int countResetPending = 0;        // a counter button was held: start it over
+bool cfgDblReprint = true;                // wired built-in buttons: double-click = the last label again (off: clicks = new copies)
+String btnLast[FLIER_COUNT + 1];          // what each built-in / link button printed last (double-click prints it again), until a restart
+bool validAct(int a) { return (a >= ACT_REPRINT && a <= ACT_WIFIQR) || (a >= 1 && a <= FLIER_COUNT); }
 bool validUrl(const String &u) { return u.length() < 300 && (u.startsWith("http://") || u.startsWith("https://")); }
 volatile int linkPending = 0, linkCopies = 0;   // a button set to "Print from a link" was pressed
-#define LINK_TIP "The bridge opens this link when the button is pressed and prints the text it gets back, fitted to the voice label size. Use a page that answers in plain text, for example a weather report, a quote of the day or your own script. Click 3 times for 3 copies."
+#define LINK_TIP "The bridge opens this link when the button is pressed and prints the text it gets back, fitted to the voice label size. Use a page that answers in plain text, for example a weather report, a quote of the day or your own script. Double-click to print the last text again."
 
 void lastBegin() {
   lastRec = false;
@@ -684,7 +703,8 @@ void serviceButtons() {
     int a = btnAct[k];
     if (a == ACT_STOP) stopFlier();
     else if (a == ACT_REPRINT) reprintPending = min(reprintPending + count, MAX_CLICKS);
-    else if (a == ACT_LINK) { if (!linkPending) { linkPending = k; linkCopies = constrain(count, 1, MAX_CLICKS); } }
+    else if (a == ACT_COUNT && hold) countResetPending = k;                        // hold a counter button = start over
+    else if (a >= ACT_LINK) { if (!linkPending) { linkPending = k; linkCopies = constrain(count, 1, MAX_CLICKS); } }
     else startFlier(a, hold ? flierBatch[constrain(a, 1, FLIER_COUNT)] : count);
   };
   auto finished = [&](int k) {   // clicking stopped for 600 ms
@@ -738,6 +758,7 @@ void updateLed() {
   const uint8_t L = LED_BRIGHTNESS;
   if (millis() < blinkUntil) ledSet(L, L, L);                      // white flash: a button click was counted
   else if (millis() < redUntil) ledSet(L, 0, 0);                   // red flash: that flier slot is empty
+  else if (millis() < greenUntil) ledSet(0, L, 0);                 // green flash: a counter button was held, it starts over
   else if (earListening) ledSet(L, L, L);                          // white: the ear board is listening
   else if (booting) ledSet(0, L / 2, L / 2);                       // cyan: starting up
   else if (setupMode) ledSet(L / 2, 0, L);                         // purple: setup mode
@@ -1394,7 +1415,7 @@ var st=meta.settings,restart=false;
 if(fl.length&&!confirm('Load '+fl.length+' flier(s) onto this board? Fliers in the same slots are replaced.'))fl=[];
 return each(fl,function(f,i){m.textContent='Loading '+(i+1)+' of '+fl.length+'...';return put('',f,f.blob)}).then(function(){
 if(!st||!confirm('Also load the settings from this backup (printer language, order queue address, button setup)?'+(st.token?'\n\nThe queue token is never saved in backups, so type it again under Settings afterwards.':'')))return;
-var q='lang='+encodeURIComponent(st.lang||'')+'&qurl='+encodeURIComponent(st.qurl||'');(st.buttons||[]).forEach(function(a,i){q+='&a'+(i+1)+'='+a});(st.links||[]).forEach(function(u,i){q+='&u'+(i+1)+'='+encodeURIComponent(u||'')});
+var q='lang='+encodeURIComponent(st.lang||'')+'&qurl='+encodeURIComponent(st.qurl||'');(st.buttons||[]).forEach(function(a,i){q+='&a'+(i+1)+'='+a});(st.links||[]).forEach(function(u,i){q+='&u'+(i+1)+'='+encodeURIComponent(u||'')});(st.extra||[]).forEach(function(o,i){for(var k in o)q+='&'+k+(i+1)+'='+encodeURIComponent(o[k])});if(st.tz)q+='&tz='+encodeURIComponent(st.tz);if(st.dbl!==undefined)q+='&dbl='+st.dbl;
 return list().then(function(cur){if(st.host&&st.host!=cur.board&&confirm('Also give this board the name '+st.host+'?\n\nOnly do this if that board is gone (for example, it broke): your computers\' printers and bookmarks will then find this board. It restarts.'))q+='&host='+encodeURIComponent(st.host);
 return fetch('/settings-put',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:q}).then(function(r){return r.text()}).then(function(t){if(t!='ok'&&t!='restart')throw t;restart=t=='restart'})})})
 .then(function(){m.textContent=restart?'Done. The board is restarting under its new name; this page reloads there in about 15 seconds.':'Done. Reloading...';
@@ -1644,6 +1665,81 @@ void handleFlierPutDone() {
 // ---- replacing a board: the old board hands its name, settings and buttons to the new one (fliers go
 // separately, through /flier-put). The new board then answers to the old name, so Windows printers,
 // bookmarks and shortcuts made for the old board keep working with nothing to set up again.
+// ---- built-in button actions: counter labels, settings in and out
+// Letters count like spreadsheet columns: 1 = A, 26 = Z, 27 = AA.
+String counterLetters(int n) { String r; while (n > 0) { n--; r = (char)('A' + n % 26) + r; n /= 26; } return r; }
+int counterLettersValue(const String &t) { int v = 0; for (size_t i = 0; i < t.length(); i++) { char c = toupper(t[i]); if (c < 'A' || c > 'Z' || v > 1000000) return 0; v = v * 26 + (c - 'A' + 1); } return v; }
+String counterText(const BtnCfg &c, int n) {
+  if (c.cfmt == 1) return counterLetters(n);
+  if (c.cfmt == 2) { int per = max(1, c.cper); return counterLetters((n - 1) / per + 1) + String((n - 1) % per + 1); }
+  return String(n);
+}
+// What someone types in "Next" (5, E or B3) back to the counter's position; 0 = not understood.
+int counterParse(const BtnCfg &c, String t) {
+  t.trim(); t.toUpperCase();
+  if (!t.length()) return 0;
+  if (c.cfmt == 1) return counterLettersValue(t);
+  if (c.cfmt == 2) {
+    size_t k = 0; while (k < t.length() && isalpha((unsigned char)t[k])) k++;
+    int L = counterLettersValue(t.substring(0, k)), N = t.substring(k).toInt(), per = max(1, c.cper);
+    if (!L || N < 1 || N > per) return 0;
+    return (L - 1) * per + N;
+  }
+  int v = t.toInt(); return v > 0 ? v : 0;
+}
+void putBtnInt(Preferences &p, const char *key, int i, int v) { p.putInt((String(key) + String(i)).c_str(), v); }
+void putBtnStr(Preferences &p, const char *key, int i, const String &v) { p.putString((String(key) + String(i)).c_str(), v); }
+void loadBtnCfg(Preferences &p, int i) {
+  BtnCfg &c = bcfg[i]; String n = String(i);
+  c.words = p.getString(("dw" + n).c_str(), c.words); c.days = p.getInt(("dd" + n).c_str(), c.days);
+  c.prefix = p.getString(("cp" + n).c_str(), c.prefix); c.cnext = max(1, (int)p.getInt(("cn" + n).c_str(), c.cnext));
+  c.cfmt = constrain(p.getInt(("cf" + n).c_str(), c.cfmt), 0, 2); c.cper = constrain(p.getInt(("cl" + n).c_str(), c.cper), 1, 999);
+  c.plen = constrain(p.getInt(("pl" + n).c_str(), c.plen), 8, 40); c.rmode = constrain(p.getInt(("rm" + n).c_str(), c.rmode), 0, 2);
+  c.rlo = p.getInt(("rl" + n).c_str(), c.rlo); c.rhi = p.getInt(("rh" + n).c_str(), c.rhi);
+  c.wname = p.getString(("wn" + n).c_str(), c.wname); c.wpass = p.getString(("wp" + n).c_str(), c.wpass);
+}
+// Takes whichever of button i's built-in settings were sent. The guest Wi-Fi password is only taken from the
+// bridge's own page (secret = true), never from a backup file or another board.
+void saveBtnArgs(int i, Preferences &p, bool secret) {
+  BtnCfg &c = bcfg[i]; String n = String(i);
+  auto has = [&](const char *k) { return web.hasArg(String(k) + n); };
+  auto arg = [&](const char *k) { String v = web.arg(String(k) + n); v.trim(); return v; };
+  if (has("dw")) { c.words = arg("dw").substring(0, 30); putBtnStr(p, "dw", i, c.words); }
+  if (has("dd")) { c.days = constrain(arg("dd").toInt(), 0, 3650); putBtnInt(p, "dd", i, c.days); }
+  if (has("cp")) { c.prefix = web.arg("cp" + n).substring(0, 20); putBtnStr(p, "cp", i, c.prefix); }
+  if (has("cf")) { c.cfmt = constrain(arg("cf").toInt(), 0, 2); putBtnInt(p, "cf", i, c.cfmt); }
+  if (has("cl")) { c.cper = constrain(arg("cl").toInt(), 1, 999); putBtnInt(p, "cl", i, c.cper); }
+  if (has("cn")) { int v = counterParse(c, arg("cn")); if (v) { c.cnext = v; putBtnInt(p, "cn", i, v); } }
+  if (has("pl")) { c.plen = constrain(arg("pl").toInt(), 8, 40); putBtnInt(p, "pl", i, c.plen); }
+  if (has("rm")) { c.rmode = constrain(arg("rm").toInt(), 0, 2); putBtnInt(p, "rm", i, c.rmode); }
+  if (has("rl")) { c.rlo = arg("rl").toInt(); putBtnInt(p, "rl", i, c.rlo); }
+  if (has("rh")) { c.rhi = arg("rh").toInt(); putBtnInt(p, "rh", i, c.rhi); }
+  if (has("wn")) { c.wname = web.arg("wn" + n).substring(0, 32); putBtnStr(p, "wn", i, c.wname); if (!c.wname.length()) { c.wpass = ""; putBtnStr(p, "wp", i, ""); } }
+  if (secret && has("wp") && web.arg("wp" + n).length()) { c.wpass = web.arg("wp" + n).substring(0, 63); putBtnStr(p, "wp", i, c.wpass); }
+}
+// The same settings as URL arguments (for moving to another board) and as JSON (for backups); never the Wi-Fi password.
+String btnCfgArgs(int i) {
+  const BtnCfg &c = bcfg[i]; String n = String(i);
+  return "&dw" + n + "=" + urlEnc(c.words) + "&dd" + n + "=" + String(c.days) + "&cp" + n + "=" + urlEnc(c.prefix) +
+         "&cf" + n + "=" + String(c.cfmt) + "&cl" + n + "=" + String(c.cper) + "&cn" + n + "=" + urlEnc(counterText(c, c.cnext)) +
+         "&pl" + n + "=" + String(c.plen) + "&rm" + n + "=" + String(c.rmode) + "&rl" + n + "=" + String(c.rlo) + "&rh" + n + "=" + String(c.rhi) +
+         "&wn" + n + "=" + urlEnc(c.wname);
+}
+String btnCfgJson(int i) {
+  const BtnCfg &c = bcfg[i];
+  return "{\"dw\":\"" + jsonEsc(c.words) + "\",\"dd\":" + String(c.days) + ",\"cp\":\"" + jsonEsc(c.prefix) + "\",\"cf\":" + String(c.cfmt) +
+         ",\"cl\":" + String(c.cper) + ",\"cn\":\"" + jsonEsc(counterText(c, c.cnext)) + "\",\"pl\":" + String(c.plen) + ",\"rm\":" + String(c.rmode) +
+         ",\"rl\":" + String(c.rlo) + ",\"rh\":" + String(c.rhi) + ",\"wn\":\"" + jsonEsc(c.wname) + "\"}";
+}
+// The clock is only needed for date stamps, so it's only set (from internet time servers) while a button uses one.
+void startClockIfNeeded() {
+  static bool started = false;
+  bool want = false;
+  for (int i = 1; i <= FLIER_COUNT; i++) if (btnAct[i] == ACT_DATE) want = true;
+  if (want) { configTzTime(cfgTz.c_str(), "pool.ntp.org", "time.google.com"); started = true; }
+  else if (started) { setenv("TZ", cfgTz.c_str(), 1); tzset(); }
+}
+
 // Called by the old board (/handover below). Saves everything and restarts as the old name.
 void handleTakeover() {
   String nh = web.arg("host");
@@ -1656,6 +1752,7 @@ void handleTakeover() {
     int a = web.arg("a" + String(i)).toInt();
     if (validAct(a)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
     if (web.hasArg("u" + String(i))) { String u = web.arg("u" + String(i)); u.trim(); if (u.length() && u.indexOf("://") < 0) u = "https://" + u; if (u.isEmpty() || validUrl(u)) { btnUrl[i] = u; p.putString(("u" + String(i)).c_str(), u); } }
+    saveBtnArgs(i, p, false);
   }
   p.end();
   setHostPref(nh);
@@ -1672,7 +1769,7 @@ void handleHandover() {
   for (size_t i = 0; okTo && i < to.length(); i++) { char c = to[i]; okTo = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ':'; }
   if (!okTo) { web.send(400, "text/plain", "Pick the new board first."); return; }
   String body = "host=" + urlEnc(hostName) + "&lang=" + urlEnc(cfgLang) + "&qurl=" + urlEnc(cfgQueueUrl) + "&qtok=" + urlEnc(cfgQueueToken);
-  for (int i = 1; i <= FLIER_COUNT; i++) body += "&a" + String(i) + "=" + String(btnAct[i]) + "&u" + String(i) + "=" + urlEnc(btnUrl[i]);
+  for (int i = 1; i <= FLIER_COUNT; i++) body += "&a" + String(i) + "=" + String(btnAct[i]) + "&u" + String(i) + "=" + urlEnc(btnUrl[i]) + btnCfgArgs(i);
   WiFiClient c; HTTPClient http; http.setTimeout(8000);
   int code = -1; String r;
   if (http.begin(c, "http://" + to + "/takeover")) {
@@ -1700,7 +1797,9 @@ void handleSettingsJson() {
   for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + String(btnAct[i]);
   j += "],\"links\":[";
   for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + "\"" + jsonEsc(btnUrl[i]) + "\"";
-  j += "]}";
+  j += "],\"extra\":[";
+  for (int i = 1; i <= FLIER_COUNT; i++) j += String(i > 1 ? "," : "") + btnCfgJson(i);
+  j += "],\"tz\":\"" + jsonEsc(cfgTz) + "\",\"dbl\":" + String(cfgDblReprint ? 1 : 0) + "}";
   web.sendHeader("Cache-Control", "no-store");
   web.send(200, "application/json", j);
 }
@@ -1715,7 +1814,10 @@ void handleSettingsPut() {
     int a = web.arg("a" + String(i)).toInt();
     if (validAct(a)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
     if (web.hasArg("u" + String(i))) { String u = web.arg("u" + String(i)); u.trim(); if (u.length() && u.indexOf("://") < 0) u = "https://" + u; if (u.isEmpty() || validUrl(u)) { btnUrl[i] = u; p.putString(("u" + String(i)).c_str(), u); } }
+    saveBtnArgs(i, p, false);
   }
+  if (web.hasArg("tz") && web.arg("tz").length() && web.arg("tz").length() < 60) { cfgTz = web.arg("tz"); p.putString("tz", cfgTz); }
+  if (web.hasArg("dbl")) { cfgDblReprint = web.arg("dbl") != "0"; p.putBool("dbl", cfgDblReprint); }
   p.end();
   bool rename = false;
   if (web.hasArg("host")) {
@@ -1748,8 +1850,14 @@ void handleButtons() {
     int a = web.arg("a" + String(i)).toInt();
     if (validAct(a)) { btnAct[i] = a; p.putInt(("a" + String(i)).c_str(), a); }
     if (web.hasArg("u" + String(i))) { String u = web.arg("u" + String(i)); u.trim(); if (u.length() && u.indexOf("://") < 0) u = "https://" + u; if (u.isEmpty() || validUrl(u)) { btnUrl[i] = u; p.putString(("u" + String(i)).c_str(), u); } }
+    saveBtnArgs(i, p, true);
   }
+  if (web.hasArg("tz") && web.arg("tz").length() && web.arg("tz").length() < 60) { cfgTz = web.arg("tz"); p.putString("tz", cfgTz); }
+  if (web.hasArg("dblf")) { cfgDblReprint = web.hasArg("dbl"); p.putBool("dbl", cfgDblReprint); }
+  int r = web.arg("creset").toInt();
+  if (r >= 1 && r <= FLIER_COUNT) { bcfg[r].cnext = 1; putBtnInt(p, "cn", r, 1); logEvent("Button " + String(r) + "'s counter starts over at " + counterText(bcfg[r], 1)); }
   p.end();
+  startClockIfNeeded();
   logEvent("Saved what the extra buttons do");
   web.sendHeader("Location", "/");
   web.send(303);
@@ -1951,16 +2059,66 @@ void handleRoot() {
         h += "<option value=" + String(k) + (btnAct[i] == k ? " selected" : "") + ">Print " + (flierName[k].length() ? "Flier " + String(k) + ": " + htmlEsc(flierName[k]) : "Flier " + String(k)) + "</option>";
       h += "<option value=" + String(ACT_REPRINT) + (btnAct[i] == ACT_REPRINT ? " selected" : "") + ">Reprint the last label</option>"
            "<option value=" + String(ACT_STOP) + (btnAct[i] == ACT_STOP ? " selected" : "") + ">Stop printing</option>"
-           "<option value=" + String(ACT_LINK) + (btnAct[i] == ACT_LINK ? " selected" : "") + ">Print text from a web link</option></select>"
-           "<input name=u" + String(i) + " type=text inputmode=url autocomplete=off value=\"" + htmlEsc(btnUrl[i]) + "\" placeholder=\"https://... (a page that answers in plain text)\""
-           " title=\"" LINK_TIP "\" aria-label=\"Web link for button " + String(i) + "\" style=\"flex-basis:100%;margin:0" + String(btnAct[i] == ACT_LINK ? "" : ";display:none") + "\"></div>";
+           "<option value=" + String(ACT_LINK) + (btnAct[i] == ACT_LINK ? " selected" : "") + ">Print text from a web link</option>"
+           "<option value=" + String(ACT_PASS) + (btnAct[i] == ACT_PASS ? " selected" : "") + ">Print a random password</option>"
+           "<option value=" + String(ACT_RANDOM) + (btnAct[i] == ACT_RANDOM ? " selected" : "") + ">Roll dice, flip a coin or pick a number</option>"
+           "<option value=" + String(ACT_DATE) + (btnAct[i] == ACT_DATE ? " selected" : "") + ">Print today's date (opened / use by)</option>"
+           "<option value=" + String(ACT_COUNT) + (btnAct[i] == ACT_COUNT ? " selected" : "") + ">Count up: 1, 2, 3 or A, B, C</option>"
+           "<option value=" + String(ACT_WIFIQR) + (btnAct[i] == ACT_WIFIQR ? " selected" : "") + ">Print a Wi-Fi QR code for guests</option></select>";
+      const BtnCfg &c = bcfg[i]; String I = String(i);
+      auto box = [&](int act, const String &inner) {
+        return "<div class=bx data-a=" + String(act) + " style=\"flex-basis:100%;display:" + String(btnAct[i] == act ? "flex" : "none") +
+               ";gap:8px;align-items:center;flex-wrap:wrap;margin-left:12px;padding-left:10px;border-left:3px solid #cfcbc2\">" + inner + "</div>";
+      };
+      auto num = [&](const char *name, int v, int w, const char *lab) {
+        return "<input name=" + String(name) + I + " type=number value=" + String(v) + " style=\"width:" + String(w) + "px;margin:0\" aria-label=\"" + String(lab) + "\">";
+      };
+      auto sel = [&](const char *name, int v, std::initializer_list<const char *> opts) {
+        String o = "<select name=" + String(name) + I + " style=\"padding:8px;border:1px solid #ccc;border-radius:8px;font:inherit\">"; int k = 0;
+        for (const char *t : opts) { o += "<option value=" + String(k) + (v == k ? " selected" : "") + ">" + t + "</option>"; k++; }
+        return o + "</select>";
+      };
+      String ssidNote = cfgSsid.length() ? "this bridge's Wi-Fi: " + htmlEsc(cfgSsid) : String("this bridge's Wi-Fi");
+      h += box(ACT_LINK, "<input name=u" + I + " type=text inputmode=url autocomplete=off value=\"" + htmlEsc(btnUrl[i]) + "\" placeholder=\"https://... (a page that answers in plain text)\""
+                         " title=\"" LINK_TIP "\" aria-label=\"Web link for button " + I + "\" style=\"flex:1;margin:0\">")
+         + box(ACT_PASS, "<small>Length</small>" + num("pl", c.plen, 70, "Password length") + "<small>characters (8 to 40). Made on the board; never sent anywhere or logged.</small>")
+         + box(ACT_RANDOM, sel("rm", c.rmode, {"Dice (1 to 6)", "Coin flip", "A number from..."}) + num("rl", c.rlo, 80, "Lowest number") + "<small>to</small>" + num("rh", c.rhi, 80, "Highest number") +
+                           "<small>(the numbers are only used for \"A number from...\")</small>")
+         + box(ACT_DATE, "<small>Words</small><input name=dw" + I + " maxlength=30 value=\"" + htmlEsc(c.words) + "\" placeholder=\"Opened\" style=\"width:130px;margin:0\" aria-label=\"Words before the date\">"
+                         "<small>Use by, days later</small>" + num("dd", c.days, 70, "Days until use by") + "<small>(0 = no use-by line)</small>")
+         + box(ACT_COUNT, "<small>Style</small>" + sel("cf", c.cfmt, {"Numbers: 1, 2, 3", "Letters: A ... Z, AA, AB", "Letter + number: A1, A2"}) +
+                          "<small>Numbers per letter</small>" + num("cl", c.cper, 70, "Numbers per letter") +
+                          "<small>Prefix</small><input name=cp" + I + " maxlength=20 value=\"" + htmlEsc(c.prefix) + "\" placeholder=\"e.g. BIN \" style=\"width:100px;margin:0\" aria-label=\"Text before the number\">"
+                          "<small>Next</small><input name=cn" + I + " value=\"" + htmlEsc(counterText(c, c.cnext)) + "\" style=\"width:80px;margin:0\" aria-label=\"Next value\">"
+                          "<button name=creset value=" + I + " style=\"margin:0;background:#666\">Start over</button>"
+                          "<small>Or hold the button 2 seconds: the light flashes green and it starts over.</small>")
+         + box(ACT_WIFIQR, "<small>Network</small><input name=wn" + I + " maxlength=32 value=\"" + htmlEsc(c.wname) + "\" placeholder=\"(" + ssidNote + ")\" style=\"flex:1;min-width:160px;margin:0\" aria-label=\"Guest network name\">"
+                           "<small>Password</small><input name=wp" + I + " type=password maxlength=63 placeholder=\"" + String(c.wpass.length() ? "(unchanged)" : "") + "\" style=\"width:150px;margin:0\" aria-label=\"Guest network password\">"
+                           "<small>Leave the network blank to use this bridge's own Wi-Fi. The password stays on this board (not in backups).</small>");
+      h += "</div>";
     }
-    h += "<script>document.querySelectorAll('select[name^=a]').forEach(function(s){s.addEventListener('change',function(){var u=s.form.querySelector('[name=u'+s.name.slice(1)+']');if(u)u.style.display=s.value=='" + String(ACT_LINK) + "'?'':'none'})})</script>";
+    {
+      static const char *TZ[][2] = {{"PST8PDT,M3.2.0,M11.1.0", "Pacific"}, {"MST7MDT,M3.2.0,M11.1.0", "Mountain"}, {"MST7", "Arizona"},
+                                    {"CST6CDT,M3.2.0,M11.1.0", "Central"}, {"EST5EDT,M3.2.0,M11.1.0", "Eastern"}, {"AKST9AKDT,M3.2.0,M11.1.0", "Alaska"},
+                                    {"HST10", "Hawaii"}, {"GMT0BST,M3.5.0/1,M10.5.0", "UK"}, {"CET-1CEST,M3.5.0,M10.5.0/3", "Central Europe"}, {"UTC0", "UTC"}};
+      h += "<div id=tzrow style=\"display:none;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px\"><small>Time zone for date stamps</small><select name=tz style=\"padding:8px;border:1px solid #ccc;border-radius:8px;font:inherit\">";
+      for (auto &z : TZ) h += "<option value=\"" + String(z[0]) + "\"" + (cfgTz == z[0] ? " selected" : "") + ">" + z[1] + "</option>";
+      h += "</select></div>";
+    }
+    h += "<input type=hidden name=dblf value=1><label style=\"display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:400\"><input type=checkbox name=dbl value=1" + String(cfgDblReprint ? " checked" : "") +
+         " style=\"width:auto;margin:0\"><small>Double-click prints the last label again (password, dice, date, counter, Wi-Fi QR and web-link buttons). "
+         "Off: each click prints a new one, so 3 clicks = 3 new labels.</small></label>";
+    h += "<script>(function(){function upd(){var d=false;document.querySelectorAll('select[name^=a]').forEach(function(s){if(s.value=='" + String(ACT_DATE) + "')d=true;"
+         "s.closest('div').querySelectorAll('.bx').forEach(function(b){b.style.display=b.dataset.a==s.value?'flex':'none'})});document.getElementById('tzrow').style.display=d?'flex':'none'}"
+         "document.querySelectorAll('select[name^=a]').forEach(function(s){s.addEventListener('change',upd)});upd()})()</script>";
     h += "<button>Save buttons</button></form><small>Reprint repeats the last label sent from a computer, this page or the order queue. "
          "While a button is set to Reprint, the board keeps that one label in memory until it restarts.<br>"
          "<span title=\"" LINK_TIP "\">Print text from a web link: the bridge opens the link when the button is pressed and prints the text it gets back, "
          "for example a weather report, a quote of the day or your own script. It uses the label size from the <a href=/voice>Voice page</a>. "
-         "Only that button reaches the internet, and only when pressed.</span></small></div>";
+         "Only that button reaches the internet, and only when pressed.</span><br>"
+         "Password, dice, date, counter and Wi-Fi QR buttons work without the internet (the date needs it once, to set the clock). "
+         "They print on the same label size. Click once for a new label; with the box above ticked, <b>double-click to print the last one again</b> "
+         "(the same password, roll or number). Hold a counter button 2 seconds to start it over. (This is only for these wired buttons: the board's BOOT button still just picks Flier 1 to " + String(FLIER_COUNT) + " by its clicks.)</small></div>";
   }
   h += "<div class=card><form method=post action=/save><b>Settings</b>"
        "<label>Wi-Fi name</label><input name=ssid value=\"" + htmlEsc(cfgSsid) + "\" required>"
@@ -2408,20 +2566,27 @@ bool cfgVoiceDigits = true;  // "twenty three" prints as "23" (numwords.h)   // 
 float cfgVoiceW = 1.0f, cfgVoiceH = 1.0f;   // label size for voice labels, in inches
 
 // Fits the words onto the voice label size as big as they go, centred, in the built-in 5x7 font scaled
-// up, and sends it in the printer's language (same size rounding as the Print text card).
-static bool printVoiceLabel(String t) {
-  t.toUpperCase();
+// up, and sends it in the printer's language (same size rounding as the Print text card). A new line in
+// the text starts a new line on the label. keepCase leaves small letters small (passwords).
+static bool voiceLabelSize(int &W, int &H) {
+  const int DPI = 203;
+  W = ((int)lroundf(cfgVoiceW * DPI) + 7) / 8 * 8; H = (int)lroundf(cfgVoiceH * DPI);
+  return !(W < 64 || H < 64 || W > 832 || H > 2436);
+}
+static bool sendLabelBitmap(uint8_t *bm, int W, int H);
+static bool printTextLabel(String t, bool keepCase) {
+  if (!keepCase) t.toUpperCase();
   String words[40]; int nw = 0;
   for (int a = 0; a < (int)t.length() && nw < 40; ) {
-    while (a < (int)t.length() && t[a] == ' ') a++;
-    int b = t.indexOf(' ', a); if (b < 0) b = t.length();
-    if (b > a) words[nw++] = t.substring(a, b);
-    a = b + 1;
+    if (t[a] == ' ' || t[a] == '\r') { a++; continue; }
+    if (t[a] == '\n') { words[nw++] = "\n"; a++; continue; }
+    int b = a; while (b < (int)t.length() && t[b] != ' ' && t[b] != '\n' && t[b] != '\r') b++;
+    words[nw++] = t.substring(a, b);
+    a = b;
   }
   if (!nw) return false;
-  const int DPI = 203;
-  int W = ((int)lroundf(cfgVoiceW * DPI) + 7) / 8 * 8, H = (int)lroundf(cfgVoiceH * DPI), RB = W / 8;
-  if (W < 64 || H < 64 || W > 832 || H > 2436) return false;
+  int W, H; if (!voiceLabelSize(W, H)) return false;
+  int RB = W / 8;
   int margin = max(8, min(W, H) / 16);
   String lines[24]; int nl = 0, best = 0;
   // Words stay whole if any size fits that way; only very long words get split across lines.
@@ -2431,6 +2596,7 @@ static bool printVoiceLabel(String t) {
       nl = 0; String cur = ""; bool ok = true;
       for (int i = 0; i < nw && ok; i++) {
         String w = words[i];
+        if (w == "\n") { if (cur.length()) { lines[nl++] = cur; cur = ""; } continue; }
         if ((int)w.length() > per) {
           if (!pass) { ok = false; break; }
           if (cur.length()) { lines[nl++] = cur; cur = ""; }
@@ -2451,6 +2617,15 @@ static bool printVoiceLabel(String t) {
     int w = lines[i].length() * 6 * sc - sc;
     drawText(bm, RB, W, H, (W - w) / 2, top + i * lh, lines[i], sc);
   }
+  bool ok = sendLabelBitmap(bm, W, H);
+  free(bm);
+  return ok;
+}
+static bool printVoiceLabel(String t) { return printTextLabel(t, false); }
+
+// Sends a 1-bit picture (1 = black, W/8 bytes per row) as one label in the printer's language.
+static bool sendLabelBitmap(uint8_t *bm, int W, int H) {
+  const int DPI = 203; int RB = W / 8;
   static char buf[2048]; size_t n = 0; bool ok = true;
   auto flush = [&]() { if (ok && n) ok = printerWrite((const uint8_t *)buf, n); n = 0; return ok; };
   auto put = [&](const char *p, size_t l) { while (l && ok) { size_t k = min(l, sizeof buf - n); memcpy(buf + n, p, k); n += k; p += k; l -= k; if (n == sizeof buf) flush(); } };
@@ -2483,7 +2658,6 @@ static bool printVoiceLabel(String t) {
     puts_("^XZ"); flush();
   }
   lastEnd(ok);
-  free(bm);
   if (ok) jobsPrinted++;
   return ok;
 }
@@ -2519,9 +2693,120 @@ static String linkText(const String &raw) {
   if (o.length() > 200) { int c = o.lastIndexOf(' ', 200); o = o.substring(0, c > 120 ? c : 200); }
   return o;
 }
+// ---- built-in button actions (printed on the voice label size)
+// Unbiased random number 0..n-1 from the chip's hardware random number generator.
+static uint32_t rnd(uint32_t n) { if (n < 2) return 0; uint32_t lim = UINT32_MAX - UINT32_MAX % n, r; do r = esp_random(); while (r >= lim); return r % n; }
+// No look-alike characters (0/O/o, 1/l/I), and at least one capital, small letter, number and symbol.
+static String makePassword(int len) {
+  static const char U[] = "ABCDEFGHJKMNPQRSTUVWXYZ", Lw[] = "abcdefghijkmnpqrstuvwxyz", D[] = "23456789", S[] = "!#$%*+-=?@";
+  String all = String(U) + Lw + D + S, pw;
+  for (;;) {
+    pw = ""; for (int i = 0; i < len; i++) pw += all[rnd(all.length())];
+    bool u = false, l = false, d = false, y = false;
+    for (size_t i = 0; i < pw.length(); i++) { char c = pw[i]; if (strchr(U, c)) u = true; else if (strchr(Lw, c)) l = true; else if (strchr(D, c)) d = true; else y = true; }
+    if (u && l && d && y) return pw;
+  }
+}
+static String dateText(time_t t) {
+  static const char *M[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  struct tm tmv; localtime_r(&t, &tmv);
+  return String(M[tmv.tm_mon]) + " " + String(tmv.tm_mday) + " " + String(tmv.tm_year + 1900);
+}
+// Wi-Fi join code (the format phone cameras understand); \ ; , : and " are escaped.
+static String wifiQrText(const String &ssid, const String &pass) {
+  auto esc = [](const String &v) { String o; for (size_t i = 0; i < v.length(); i++) { char c = v[i]; if (strchr("\\;,:\"", c)) o += '\\'; o += c; } return o; };
+  return "WIFI:T:" + String(pass.length() ? "WPA" : "nopass") + ";S:" + esc(ssid) + ";" + (pass.length() ? "P:" + esc(pass) + ";" : String("")) + ";";
+}
+// A QR code as big as fits, with a short caption under it.
+static bool printQrLabel(const String &payload, String caption) {
+  static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], tmp[qrcodegen_BUFFER_LEN_MAX];
+  if (!qrcodegen_encodeText(payload.c_str(), tmp, qr, qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) return false;
+  int W, H; if (!voiceLabelSize(W, H)) return false;
+  int RB = W / 8, size = qrcodegen_getSize(qr), margin = max(8, min(W, H) / 16);
+  caption.toUpperCase();
+  int maxChars = (W - 2 * margin + 1) / 6; if ((int)caption.length() > maxChars) caption = caption.substring(0, maxChars);
+  int cs = 0; for (int sc = 3; sc >= 1 && caption.length(); sc--) if ((int)caption.length() * 6 * sc - sc <= W - 2 * margin) { cs = sc; break; }
+  int capH = cs ? 10 * cs : 0;
+  int m = min(W - 2 * margin, H - 2 * margin - capH) / size;
+  if (m < 2 && cs) { cs = 0; capH = 0; m = min(W, H) - 2 * margin; m /= size; }
+  if (m < 2) return false;   // too small to scan on this label size
+  uint8_t *bm = (uint8_t *)ps_calloc(RB * H, 1);
+  if (!bm) return false;
+  int qs = size * m, top = (H - qs - capH) / 2, left = (W - qs) / 2;
+  for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) if (qrcodegen_getModule(qr, x, y))
+    for (int yy = top + y * m; yy < top + (y + 1) * m; yy++) for (int xx = left + x * m; xx < left + (x + 1) * m; xx++) bm[yy * RB + (xx >> 3)] |= 0x80 >> (xx & 7);
+  if (cs) drawText(bm, RB, W, H, (W - ((int)caption.length() * 6 * cs - cs)) / 2, top + qs + 3 * cs, caption, cs);
+  bool ok = sendLabelBitmap(bm, W, H);
+  free(bm);
+  return ok;
+}
+// Prints what this button printed last again: the same password, number or roll (a double-click).
+static bool reprintLast(int k, int copies) {
+  if (!btnLast[k].length()) return false;
+  int a = btnAct[k], done = 0;
+  for (int n = 0; n < copies; n++) {
+    bool ok;
+    if (a == ACT_WIFIQR) { int c = btnLast[k].indexOf('\x1f'); ok = c > 0 && printQrLabel(btnLast[k].substring(0, c), btnLast[k].substring(c + 1)); }
+    else ok = printTextLabel(btnLast[k], a == ACT_PASS);
+    if (!ok) break;
+    done++;
+  }
+  logEvent("Button " + String(k) + (done ? " printed its last label again" + (done > 1 ? " x" + String(done) : String("")) : String(" FAILED to print its last label again")));
+  return true;
+}
+static void serviceBuiltIn(int k, int copies) {
+  BtnCfg &c = bcfg[k]; int a = btnAct[k];
+  if (!printerReady) { logEvent("Button " + String(k) + " FAILED (printer not ready)"); return; }
+  if (cfgDblReprint) { if (copies >= 2 && reprintLast(k, copies - 1)) return; copies = 1; }   // double-click: the last one again
+  if (a == ACT_DATE && time(nullptr) < 1700000000) {
+    redUntil = millis() + 700;
+    logEvent("Button " + String(k) + ": the bridge doesn't know today's date yet (it sets its clock from the internet a few seconds after joining Wi-Fi)");
+    return;
+  }
+  int done = 0; String shown;
+  for (int n = 0; n < copies; n++) {
+    String t; bool ok;
+    if (a == ACT_PASS) ok = printTextLabel(t = makePassword(c.plen), true);
+    else if (a == ACT_RANDOM) {
+      if (c.rmode == 1) t = rnd(2) ? "Heads" : "Tails";
+      else if (c.rmode == 2) { long lo = min(c.rlo, c.rhi), hi = max(c.rlo, c.rhi); t = String(lo + (long)rnd((uint32_t)(hi - lo + 1))); }
+      else t = String(1 + rnd(6));
+      ok = printTextLabel(t, false);
+    } else if (a == ACT_DATE) {
+      time_t now = time(nullptr);
+      t = (c.words.length() ? c.words + " " : String("")) + dateText(now);
+      if (c.days > 0) t += "\nUse by " + dateText(now + (time_t)c.days * 86400);
+      ok = printTextLabel(t, false);
+    } else if (a == ACT_COUNT) {
+      t = c.prefix + counterText(c, c.cnext);
+      ok = printTextLabel(t, false);
+      if (ok) c.cnext++;
+    } else if (a == ACT_WIFIQR) {
+      String ss = c.wname.length() ? c.wname : cfgSsid, pw = c.wname.length() ? c.wpass : cfgPass;
+      t = "Wi-Fi: " + ss;
+      ok = ss.length() && printQrLabel(wifiQrText(ss, pw), t);
+    } else return;
+    if (!ok) break;
+    done++;
+    btnLast[k] = a == ACT_WIFIQR ? wifiQrText(c.wname.length() ? c.wname : cfgSsid, c.wname.length() ? c.wpass : cfgPass) + "\x1f" + t : t;
+    if (a != ACT_PASS) { t.replace("\n", " / "); shown += (shown.length() ? ", " : "") + t; }
+  }
+  if (a == ACT_COUNT && done) { Preferences p; p.begin("btl", false); putBtnInt(p, "cn", k, c.cnext); p.end(); }
+  if (done) logEvent("Button " + String(k) + " printed " + (a == ACT_PASS ? (done > 1 ? String(done) + " passwords (not logged)" : String("a password (not logged)")) : shown));
+  else { redUntil = millis() + 700; logEvent("Button " + String(k) + " FAILED (" + String(printerReady ? "doesn't fit the label size set on the Voice page" : "printer not ready") + ")"); }
+}
 void serviceLink() {
+  if (countResetPending) {
+    int k = countResetPending; countResetPending = 0;
+    bcfg[k].cnext = 1; { Preferences p; p.begin("btl", false); putBtnInt(p, "cn", k, 1); p.end(); }
+    greenUntil = millis() + 700;
+    logEvent("Button " + String(k) + "'s counter starts over: next is " + bcfg[k].prefix + counterText(bcfg[k], 1));
+  }
   if (!linkPending || batchBusy()) return;
   int k = linkPending, copies = linkCopies; linkPending = 0;
+  if (btnAct[k] != ACT_LINK) { serviceBuiltIn(k, copies); return; }
+  if (!printerReady) { logEvent("Button " + String(k) + " link FAILED (printer not ready)"); return; }
+  if (cfgDblReprint) { if (copies >= 2 && reprintLast(k, copies - 1)) return; copies = 1; }   // double-click: the last text again, without fetching
   String url = btnUrl[k];
   if (!validUrl(url)) { redUntil = millis() + 700; logEvent("Button " + String(k) + " has no web link set: add one under Extra buttons"); return; }
   if (!printerReady) { logEvent("Button " + String(k) + " link FAILED (printer not ready)"); return; }
@@ -2546,6 +2831,7 @@ void serviceLink() {
   if (!t.length()) { redUntil = millis() + 700; logEvent("Button " + String(k) + ": the link sent back no text to print"); return; }
   int done = 0;
   for (int c = 0; c < copies; c++) { if (!printVoiceLabel(t)) break; done++; }
+  if (done) btnLast[k] = t;
   if (done) logEvent("Button " + String(k) + " printed from its link" + (done > 1 ? " x" + String(done) : String("")) + ": " + t);
   else { redUntil = millis() + 700; logEvent("Button " + String(k) + " link FAILED (" + String(printerReady ? "too much text for the label size" : "printer not ready") + "): " + t); }
 }
@@ -2941,7 +3227,8 @@ void setup() {
   });
   { Preferences p; p.begin("btl", true); for (int n = 1; n <= FLIER_COUNT; n++) { flierName[n] = p.getString(("f" + String(n)).c_str(), ""); flierBatch[n] = p.getInt(("b" + String(n)).c_str(), 10);
       int a = p.getInt(("a" + String(n)).c_str(), n); btnAct[n] = validAct(a) ? a : n;
-      btnUrl[n] = p.getString(("u" + String(n)).c_str(), ""); } p.end(); }
+      btnUrl[n] = p.getString(("u" + String(n)).c_str(), ""); loadBtnCfg(p, n); }
+    cfgTz = p.getString("tz", cfgTz); cfgDblReprint = p.getBool("dbl", true); p.end(); }
   startButtons();   // BOOT and the wired buttons, read by interrupt
   { uint64_t mac = ESP.getEfuseMac(); char sfx[8]; snprintf(sfx, sizeof sfx, "-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40)); hostName = String(BRIDGE_NAME) + sfx; }
   factoryName = hostName;
@@ -3004,6 +3291,7 @@ void loop() {
     at("reading the buttons"); serviceButtons();
     at("printing a saved flier"); serviceFlierJob();
     at("reprinting"); serviceReprint(); at("link button"); serviceLink();
+    { static bool clockSet = false; if (!clockSet && WiFi.status() == WL_CONNECTED) { clockSet = true; startClockIfNeeded(); } }
     at("checking the order queue"); pollQueue();
     at("checking it's online"); serviceHealth();
     at("looking for the home Wi-Fi"); serviceTravelWifi();
