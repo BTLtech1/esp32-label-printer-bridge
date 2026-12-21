@@ -94,7 +94,7 @@ You can read exactly what it does first: open `http://<bridge-ip>/windows.ps1` i
 Settings → Printers & scanners → Add device → Add manually → "Add a printer using an IP address or hostname" → TCP/IP Device, the bridge's IP, untick "Query the printer" → if asked, Custom → Settings → Raw, port 9100, SNMP off → pick your printer's driver. If an old USB entry for the same printer gives trouble, add a new one rather than changing its port.
 
 **macOS**
-System Settings → Printers & Scanners → **Add Printer** → **IP** tab. Address = the bridge's IP, Protocol: **HP Jetdirect – Socket**, then choose your printer's driver.
+System Settings → Printers & Scanners → **Add Printer** → **IP** tab. Address = the bridge's IP, Protocol: **HP Jetdirect – Socket** (that's just Apple's name for plain network printing; it works with any brand), then choose your printer's driver.
 
 Tip: in the driver's preferences, set the paper size to your labels (for example 4×6 in / 100×150 mm) and raise the darkness a little if text looks faint.
 

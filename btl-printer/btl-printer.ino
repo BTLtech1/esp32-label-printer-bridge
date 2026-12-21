@@ -41,7 +41,7 @@
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 #include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.30.1"
+#define FIRMWARE_VERSION "1.30.2"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2004,7 +2004,7 @@ void handleRoot() {
          "<li>Press Enter to use the driver it found (or pick yours from the list), set your label size, done.</li></ol>"
          "<small>Your printer's driver must be installed first (plug the printer into the PC by USB once, or use the maker's installer).<br>"
          "Mac: System Settings &rarr; Printers &amp; Scanners &rarr; Add Printer &rarr; IP. Address <code>" + ip +
-         "</code>, protocol <b>HP Jetdirect &ndash; Socket</b>, then choose your printer's driver.</small></div>";
+         "</code>, protocol <b>HP Jetdirect &ndash; Socket</b> (that's just Apple's name for plain network printing; it works with any brand), then choose your printer's driver.</small></div>";
     if (!(langAsk && printerReady))   // the orange "new printer" card at the top already has these buttons
     h += "<div class=card><b>Test print</b><br><small>Label printers speak different languages. Try ZPL first; if nothing comes out or it prints gibberish, try TSPL. "
          "If neither works, that's OK: add the bridge to your computer (above) and print a test page with your printer's own driver. "
