@@ -39,9 +39,10 @@
 #include "numwords.h"
 #include "improv_serial.h"
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
-#include <time.h>       // Wi-Fi setup over USB from the web installer (Improv protocol)
+#include <time.h>
+#include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.31.3"
+#define FIRMWARE_VERSION "1.32.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -577,6 +578,12 @@ struct BtnCfg {
 BtnCfg bcfg[FLIER_COUNT + 1];
 String cfgTz = "PST8PDT,M3.2.0,M11.1.0";   // time zone for date stamps
 volatile int countResetPending = 0;        // a counter button was held: start it over
+// Optional page password (1.32.0). Off unless set. When set, anyone can still open the page and print;
+// changes (settings, buttons, fliers, updates) need it once per browser, which then stays unlocked for a year
+// by a cookie. Stored as a salted SHA-256, never the password itself. Forgot it: in the first minute after
+// plugging the board in, hold BOOT for 15 seconds.
+String pwHash, pwSalt, pwToken;
+volatile bool pwResetPending = false;
 bool cfgBootRows = true;                  // BOOT clicked N times does what row (Button) N does; off: N clicks = Flier N
 bool cfgDblReprint = true;                // wired built-in buttons: double-click = the last label again (off: clicks = new copies)
 String btnLast[FLIER_COUNT + 1];          // what each built-in / link button printed last (double-click prints it again), until a restart
@@ -747,6 +754,10 @@ void serviceButtons() {
   for (int k = 0; k < BTN_KEYS; k++) {
     bool phys = digitalRead(btnPins[k]) == LOW;
     if (phys != isDown[k] && now - lastEdge[k] >= 20) edge(k, phys, now);   // settle bounce or a dropped edge
+    if (k == 0 && isDown[0] && !held[0] && downAt[0] < 60000) {   // first minute after power-up: a 15 s BOOT hold clears the page password
+      if (now - downAt[0] > 15000) { held[0] = true; clicks[0] = 0; pwResetPending = true; }
+      continue;                                                   // shorter holds act when released (below), not at 2 s
+    }
     if (isDown[k] && !held[k] && now - downAt[k] > 2000) hold(k);
     else if (!isDown[k] && clicks[k] && (int32_t)(now - upAt[k]) > 600) finished(k);
   }
@@ -1668,6 +1679,47 @@ void handleFlierPutDone() {
 // ---- replacing a board: the old board hands its name, settings and buttons to the new one (fliers go
 // separately, through /flier-put). The new board then answers to the old name, so Windows printers,
 // bookmarks and shortcuts made for the old board keep working with nothing to set up again.
+// ---- page password
+static String hexOf(const uint8_t *b, size_t n) { static const char H[] = "0123456789abcdef"; String o; for (size_t i = 0; i < n; i++) { o += H[b[i] >> 4]; o += H[b[i] & 15]; } return o; }
+static String randHex(int bytes) { uint8_t b[32]; for (int i = 0; i < bytes; i++) b[i] = esp_random() & 0xFF; return hexOf(b, bytes); }
+static String pwDigest(const String &salt, const String &pw) {
+  uint8_t out[32]; String in = salt + ":" + pw;
+  mbedtls_sha256((const unsigned char *)in.c_str(), in.length(), out, 0);
+  return hexOf(out, 32);
+}
+bool pwSet() { return pwHash.length() > 0; }
+bool pwAuthed() {
+  if (!pwSet()) return true;
+  String c = web.header("Cookie"), want = "btlk=" + pwToken;
+  int i = c.indexOf(want);
+  return i >= 0 && (i + want.length() == c.length() || c[i + want.length()] == ';');
+}
+void pwCookie(bool on) {
+  web.sendHeader("Set-Cookie", on ? "btlk=" + pwToken + "; Max-Age=31536000; Path=/; SameSite=Strict; HttpOnly" : String("btlk=; Max-Age=0; Path=/"));
+}
+void pwStore(const String &pw) {   // empty = remove the password
+  Preferences p; p.begin("btl", false);
+  if (pw.length()) { pwSalt = randHex(8); pwHash = pwDigest(pwSalt, pw); pwToken = randHex(16); p.putString("pws", pwSalt); p.putString("pwh", pwHash); p.putString("pwt", pwToken); }
+  else { pwSalt = pwHash = pwToken = ""; p.remove("pws"); p.remove("pwh"); p.remove("pwt"); }
+  p.end();
+}
+// Refuses a change when the page is locked for this browser. Returns true when it answered (locked).
+bool pwBlocked() {
+  if (pwAuthed()) return false;
+  web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.send(403, "text/html", "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
+           "<p style=\"font:16px system-ui;margin:24px\"><b>This bridge has a page password.</b><br>You can print without it, but changing settings needs it. "
+           "<a href=\"/\">Go back</a> and unlock it at the top of the page.</p>");
+  return true;
+}
+void handleUnlock() {
+  if (pwSet() && pwDigest(pwSalt, web.arg("pw")) == pwHash) { pwCookie(true); logEvent("Page unlocked in a browser"); web.sendHeader("Location", "/"); web.send(303); return; }
+  delay(1500);   // slows down guessing
+  logEvent("Page unlock: wrong password");
+  web.sendHeader("Location", "/?pw=bad"); web.send(303);
+}
+void handleLockBrowser() { pwCookie(false); web.sendHeader("Location", "/"); web.send(303); }
+
 // ---- built-in button actions: counter labels, settings in and out
 // Letters count like spreadsheet columns: 1 = A, 26 = Z, 27 = AA.
 String counterLetters(int n) { String r; while (n > 0) { n--; r = (char)('A' + n % 26) + r; n /= 26; } return r; }
@@ -1781,6 +1833,7 @@ void handleHandover() {
   }
   if (code != 200 || r != "ok") {
     web.send(502, "text/plain", code == 404 ? String("That board needs its firmware updated first (1.20 or newer). Nothing was renamed.")
+                                           : code == 403 ? String("That board has a page password. Remove it on that board first (Settings), then try again. Nothing was renamed.")
                                            : "That board didn't take it (" + (code < 0 ? String("no answer") : String(code)) + "). Nothing was renamed.");
     return;
   }
@@ -1952,7 +2005,7 @@ if(t.indexOf('Waiting for your next print')<0){clearInterval(poll);poll=0;locati
 document.querySelectorAll('form.fl').forEach(function(f){f.addEventListener('submit',function(e){var b=e.submitter;if(!b)return;
 var d=new FormData(f);d.append(b.name,b.value);
 if(b.value=='save'){e.preventDefault();b.disabled=true;b.textContent='Saving...';
-fetch('/flier',{method:'POST',body:new URLSearchParams(d),redirect:'manual'}).then(function(){
+fetch('/flier',{method:'POST',body:new URLSearchParams(d),redirect:'manual'}).then(function(r){if(r.status==403){b.disabled=false;b.textContent='Save next print here';alert('This bridge has a page password: unlock it at the top of the page first.');return}
 document.querySelectorAll('form.fl small[id^=fw]').forEach(function(s){s.textContent=''});
 document.querySelectorAll('form.fl .sv').forEach(function(x){x.textContent='Save next print here';x.disabled=false});
 b.textContent='Waiting for your print';b.disabled=true;document.getElementById('fw'+f.n.value).textContent=W;watch()})
@@ -1974,6 +2027,15 @@ void handleRoot() {
   flush();
   h += "<div class=card id=st>" + statusHtml() + "</div>"
        "<script>setInterval(()=>fetch('/status',{signal:AbortSignal.timeout(4000)}).then(r=>r.text()).then(t=>document.getElementById('st').innerHTML=t).catch(()=>{document.getElementById('st').innerHTML='<b class=bad>Can\\'t reach this board.</b><br><small>Is it unplugged, restarting or off the Wi-Fi? This updates by itself when it\\'s back.</small>'}),3000)</script>";
+  if (pwSet() && !setupMode) {
+    if (!pwAuthed())
+      h += "<div class=card title=\"Optional. Anyone on your network can still open this page, see the status and print. Changing settings, buttons, fliers or the firmware asks for this password once per browser, and that browser stays unlocked for a year. Forgot it? In the first minute after plugging the board in, hold BOOT for 15 seconds (the light flashes green). It does not stop someone on the same Wi-Fi from printing to the printer directly: put customers on a guest network for that.\"><b>Changes are locked</b> <small>You can print and look around. To change settings, buttons or fliers, enter the page password "
+           "(this browser then stays unlocked for a year).</small>" + String(web.arg("pw") == "bad" ? "<br><small class=bad>That password didn't match.</small>" : "") +
+           "<form method=post action=/unlock style=\"display:flex;gap:8px;align-items:center;margin-top:8px\"><input name=pw type=password autocomplete=current-password style=\"flex:1;margin:0\" aria-label=\"Page password\">"
+           "<button style=margin:0>Unlock</button></form></div>";
+    else
+      h += "<p style=\"margin:-4px 4px 12px\"><small>Unlocked in this browser (this bridge has a page password). <a href=\"/lock\">Lock this browser</a></small></p>";
+  }
   if (!setupMode) {
     String ip = WiFi.localIP().toString();
     h += "<p style=\"margin:-4px 4px 12px\"><small><b>Bookmark this page</b> (Ctrl+D; on a phone, Share &rarr; Add to Home Screen). "
@@ -2188,7 +2250,7 @@ void handleRoot() {
          "A.forEach(function(s,i){s.addEventListener('change',function(){place();var v=+s.value,f=document.getElementById('f'+v);"
          "if(v>=1&&v<=" + String(FLIER_COUNT) + "&&f&&f.closest('.brow')==s.closest('.brow')){f.querySelector('.flx').hidden=false;f.querySelector('.fls').setAttribute('aria-expanded',true)}"
          "var m=document.getElementById('bs'+(i+1));m.textContent='saving...';"
-         "fetch('/buttons',{method:'POST',body:new URLSearchParams(new FormData(document.getElementById('bf'))),redirect:'manual'}).then(function(){m.textContent='saved'})"
+         "fetch('/buttons',{method:'POST',body:new URLSearchParams(new FormData(document.getElementById('bf'))),redirect:'manual'}).then(function(r){m.textContent=r.status==403?'locked: unlock at the top of the page':'saved'})"
          ".catch(function(){m.textContent='not saved: is the bridge reachable?'})})});place()})()</script>";
     h += "<button form=bf>Save button settings</button><br><small>A button's menu saves by itself when you change it; this saves the settings under it.</small>"
          "<details><summary><small>About the button choices</small></summary><ul class=hlp>"
@@ -2221,6 +2283,10 @@ void handleRoot() {
        "<option value=tspl" + String(cfgLang == "tspl" ? " selected" : "") + ">TSPL (Rollo and many budget label printers)</option></select>"
        "<label style=\"display:flex;gap:8px;align-items:center;font-weight:400\"><input type=checkbox name=offnote value=1 style=width:auto" + String(cfgOffNotice ? " checked" : "") + "> "
        "Print a notice label if orders can't come through for 2 hours</label>"
+       "<label title=\"Optional. Anyone on your network can still open this page, see the status and print. Changing settings, buttons, fliers or the firmware asks for this password once per browser, and that browser stays unlocked for a year. Forgot it? In the first minute after plugging the board in, hold BOOT for 15 seconds (the light flashes green). It does not stop someone on the same Wi-Fi from printing to the printer directly: put customers on a guest network for that.\">Page password <small>(optional: protects changes, not printing)</small></label>"
+       "<input name=pagepw type=password autocomplete=new-password title=\"Optional. Anyone on your network can still open this page, see the status and print. Changing settings, buttons, fliers or the firmware asks for this password once per browser, and that browser stays unlocked for a year. Forgot it? In the first minute after plugging the board in, hold BOOT for 15 seconds (the light flashes green). It does not stop someone on the same Wi-Fi from printing to the printer directly: put customers on a guest network for that.\" placeholder=\"" + String(pwSet() ? "(set: type a new one to change it)" : "(none: anyone on your network can change settings)") + "\">"
+       "<small>Anyone on your network can still see this page and print; changes ask for the password once per browser. Forgot it? In the first minute after plugging the board in, hold BOOT for 15 seconds.</small>" +
+       String(pwSet() ? "<label style=\"display:flex;gap:8px;align-items:center;font-weight:400\"><input type=checkbox name=pagepwoff value=1 style=width:auto><small>Remove the page password</small></label>" : "") +
        "<label>This board's name</label><input name=host value=\"" + htmlEsc(hostName) + "\" autocomplete=off spellcheck=false>"
        "<small>Replacing a board that broke? Type the old board's name here (for example <code>btl-printer-6b1c</code>; it's in your computer's printer settings, under Ports) "
        "and turn the old board off. Your computers' printers and bookmarks then find this board instead, with nothing to set up again. "
@@ -2255,6 +2321,8 @@ void handleSave() {
   cfgOffNotice = web.hasArg("offnote");
   String nh = web.arg("host"); nh.trim(); nh.toLowerCase(); if (nh.endsWith(".local")) nh.remove(nh.length() - 6);
   if (nh.length() && nh != hostName && validHost(nh)) { setHostPref(nh); logEvent("Board name changed to " + nh); hostName = nh; }
+  if (web.hasArg("pagepwoff")) { pwStore(""); logEvent("Page password removed"); }
+  else if (web.arg("pagepw").length()) { pwStore(web.arg("pagepw")); pwCookie(true); logEvent("Page password set (this browser stays unlocked)"); }
   saveSettings();
   web.send(200, "text/html", String(FPSTR(PAGE_HEAD)) + "<div class=card>Saved. Restarting&hellip; Reconnect to your normal Wi-Fi and open <a href=\"http://" + hostName + ".local/\">http://" + hostName + ".local</a></div>");
   serviceLogFile(true);
@@ -2887,6 +2955,7 @@ static void serviceBuiltIn(int k, int copies) {
   else { redUntil = millis() + 700; logEvent("Button " + String(k) + " FAILED (" + String(printerReady ? "doesn't fit the label size set under Label size" : "printer not ready") + ")"); }
 }
 void serviceLink() {
+  if (pwResetPending) { pwResetPending = false; pwStore(""); greenUntil = millis() + 2500; logEvent("Page password removed (BOOT held 15 seconds after plugging in)"); }
   if (countResetPending) {
     int k = countResetPending; countResetPending = 0;
     bcfg[k].cnext = 1; { Preferences p; p.begin("btl", false); putBtnInt(p, "cn", k, 1); p.end(); }
@@ -3315,7 +3384,8 @@ void setup() {
   { Preferences p; p.begin("btl", true); for (int n = 1; n <= FLIER_COUNT; n++) { flierName[n] = p.getString(("f" + String(n)).c_str(), ""); flierBatch[n] = p.getInt(("b" + String(n)).c_str(), 10);
       int a = p.getInt(("a" + String(n)).c_str(), n); btnAct[n] = validAct(a) ? a : n;
       btnUrl[n] = p.getString(("u" + String(n)).c_str(), ""); loadBtnCfg(p, n); }
-    cfgTz = p.getString("tz", cfgTz); cfgDblReprint = p.getBool("dbl", true); cfgBootRows = p.getBool("bootrows", true); p.end(); }
+    cfgTz = p.getString("tz", cfgTz); cfgDblReprint = p.getBool("dbl", true); cfgBootRows = p.getBool("bootrows", true);
+    pwSalt = p.getString("pws", ""); pwHash = p.getString("pwh", ""); pwToken = p.getString("pwt", ""); p.end(); }
   startButtons();   // BOOT and the wired buttons, read by interrupt
   { uint64_t mac = ESP.getEfuseMac(); char sfx[8]; snprintf(sfx, sizeof sfx, "-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40)); hostName = String(BRIDGE_NAME) + sfx; }
   factoryName = hostName;
@@ -3332,36 +3402,39 @@ void setup() {
   web.on("/pins", handlePins);
   web.on("/fliers.json", handleFliersJson);
   web.on("/flier-file", handleFlierFile);
-  web.on("/flier-put", HTTP_POST, handleFlierPutDone, handleFlierPutUpload);
+  web.on("/flier-put", HTTP_POST, [] { if (!pwBlocked()) handleFlierPutDone(); }, [] { if (pwAuthed()) handleFlierPutUpload(); });
   web.on("/boards", handleBoards);
-  web.on("/takeover", HTTP_POST, handleTakeover);
-  web.on("/settings.json", handleSettingsJson);
-  web.on("/settings-put", HTTP_POST, handleSettingsPut);
-  web.on("/handover", HTTP_POST, handleHandover);
+  web.on("/takeover", HTTP_POST, [] { if (!pwBlocked()) handleTakeover(); });
+  web.on("/settings.json", [] { if (!pwBlocked()) handleSettingsJson(); });
+  web.on("/settings-put", HTTP_POST, [] { if (!pwBlocked()) handleSettingsPut(); });
+  web.on("/handover", HTTP_POST, [] { if (!pwBlocked()) handleHandover(); });
   web.on("/lastlabel.png", []() {
+    if (pwBlocked()) return;   // may be a shipping label: only for unlocked browsers when a page password is set
     if (!lastPng) { web.send(404, "text/plain", "No label picture received since the bridge started."); return; }
     web.send_P(200, "image/png", (const char *)lastPng, lastPngLen);
   });
   web.on("/windows.ps1", handleWinScript);
-  web.on("/save", HTTP_POST, handleSave);
+  web.on("/save", HTTP_POST, [] { if (!pwBlocked()) handleSave(); });
+  web.on("/unlock", HTTP_POST, handleUnlock);
+  web.on("/lock", handleLockBrowser);
   web.on("/test", HTTP_POST, handleTest);
   web.on("/test-tspl", HTTP_POST, handleTestTspl);
-  web.on("/set-lang", handleSetLang);
+  web.on("/set-lang", [] { if (!pwBlocked()) handleSetLang(); });
   web.on("/voice", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Voice labels (" + hostName + ")</title>"); h += "<p><a href=/>&larr; Back to the bridge</a></p>"; h += FPSTR(VOICE_PAGE); web.send(200, "text/html", h); });
   web.on("/voice.json", handleVoiceJson);
   web.on("/compare", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Compare ears (" + hostName + ")</title>"); h += "<p><a href=/voice>&larr; Voice labels</a></p>"; h += FPSTR(COMPARE_PAGE); web.send(200, "text/html", h); });
-  web.on("/voice-set", handleVoiceSet);
-  web.on("/ear-update", HTTP_POST, handleEarUpdDone, handleEarUpdUpload);
+  web.on("/voice-set", [] { if (!pwBlocked()) handleVoiceSet(); });
+  web.on("/ear-update", HTTP_POST, [] { if (!pwBlocked()) handleEarUpdDone(); }, [] { if (pwAuthed()) handleEarUpdUpload(); });
   web.on("/share-done", handleShareDone);
-  web.on("/flier", HTTP_POST, handleFlier);
-  web.on("/buttons", HTTP_POST, handleButtons);
+  web.on("/flier", HTTP_POST, [] { if (web.arg("do") == "print" || !pwBlocked()) handleFlier(); });   // printing a flier never needs the password
+  web.on("/buttons", HTTP_POST, [] { if (!pwBlocked()) handleButtons(); });
   web.on("/press", HTTP_POST, handlePress);
   web.on("/raw", HTTP_POST, handleRawDone, handleRawUpload);
   web.on("/label", HTTP_POST, handleLabelDone, handleLabelUpload);
-  web.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  web.on("/update", HTTP_POST, [] { if (!pwBlocked()) handleUpdateDone(); }, [] { if (pwAuthed()) handleUpdateUpload(); });
   web.on("/favicon.ico", [] { web.send(204); });   // the page links its own icon; don't answer this with the home page
   web.onNotFound([] { web.sendHeader("Location", "/"); web.send(302); });
-  { const char *hk[] = {"Origin"}; web.collectHeaders(hk, 1); }   // for allowHomeOrigin()
+  { const char *hk[] = {"Origin", "Cookie"}; web.collectHeaders(hk, 2); }   // for allowHomeOrigin() and the page password
   web.begin();
 }
 

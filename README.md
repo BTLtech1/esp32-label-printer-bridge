@@ -215,6 +215,22 @@ Click once for a new label; **double-click to print the last one again** (the sa
 | 6 | GPIO 16 |
 | 7 | GPIO 17 |
 
+## Page password (optional)
+
+Off unless you set one under **Settings → Page password**. With it set, anyone on your network can still open the
+bridge's page, see the status and print (fliers, buttons, Print a file), and the physical buttons and order labels
+work as always. **Changes** (settings, button setups, saving or deleting fliers, firmware updates, moving the board)
+ask for the password once per browser; that browser then stays unlocked for a year (**Lock this browser** undoes it).
+The password is stored as a salted hash, never as itself.
+
+Forgot it? In the first minute after plugging the board in, hold **BOOT** for 15 seconds: the light flashes green and
+the password is removed (nothing else changes).
+
+It doesn't stop someone on the same Wi-Fi from printing to the printer directly (computers print to it without
+logging in). In a café or shop, put customers on a **guest network** that can't see your own devices, and the bridge
+on yours. The page is plain http, so the password crosses your local network unencrypted: fine for keeping
+customers from fiddling, not bank-grade.
+
 ## Troubleshooting
 
 **Support:** this is a free passion project with no paid support. If you're stuck, search the problem or paste the bridge's Troubleshooting log into an AI assistant. Found a bug or have an idea? [Open an issue](https://github.com/BTLtech1/esp32-label-printer-bridge/issues) with the log, and I'll look when I can.
