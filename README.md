@@ -217,6 +217,8 @@ Click once for a new label; **double-click to print the last one again** (the sa
 
 ## Troubleshooting
 
+**Support:** this is a free hobby project with no paid support. If you're stuck, search the problem or paste the bridge's Troubleshooting log into an AI assistant. Found a bug or have an idea? [Open an issue](https://github.com/BTLtech1/esp32-label-printer-bridge/issues) with the log, and I'll look when I can.
+
 **Asking for help?** Open the bridge's page, scroll to **Troubleshooting log**, click **Copy log** and paste it into your message or GitHub issue. It lists what the board did since it last started (printer plugged in, each print job and whether it worked, Wi-Fi drops, why it last restarted). It has no passwords, no Wi-Fi name and nothing from your labels. From firmware 1.22 it's also saved to the board's storage, so it survives restarts and unplugging: the top part shows what happened before the last restart, and **Download the full saved log** gets the whole file (up to 64 KB, oldest lines dropped first).
 
 | Problem | Fix |

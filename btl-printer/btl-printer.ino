@@ -1434,7 +1434,7 @@ function tick(){if(document.hidden){setTimeout(tick,1000);return}fetch('/pins',{
 var h=cell('BOOT','GPIO 0',j.boot);j.keys.forEach(function(k,i){h+=cell('Key '+(i+1),'GPIO '+j.pins[i],k)});box.innerHTML=h;m.textContent='';setTimeout(tick,150)})
 .catch(function(){m.textContent='Lost contact with the board, retrying...';setTimeout(tick,1000)})}tick();})();</script>)HTML";
 
-const char LOG_TOOL[] PROGMEM = R"HTML(<div class=card><b>Troubleshooting log</b><br><small>Something not working? Click <b>Copy log</b> and paste it into your message when you ask for help.
+const char LOG_TOOL[] PROGMEM = R"HTML(<div class=card><b>Troubleshooting log</b><br><small>Something not working? Click <b>Copy log</b> and paste it into a GitHub issue or an AI chat when you look for help.
 It has no passwords, no Wi-Fi name and nothing from your labels. It's kept through restarts and unplugging, so it also shows what happened before the last one. <a href=/log-file>Download the full saved log</a></small><br>
 <button id=lc type=button>Copy log</button> <button id=lr type=button style="background:#666">Refresh</button> <small id=lm></small>
 <textarea id=lt readonly rows=10 wrap=off style="width:100%;box-sizing:border-box;margin-top:10px;padding:8px;border:1px solid #ccc;border-radius:8px;font:12px ui-monospace,Consolas,monospace;white-space:pre"></textarea></div>
@@ -2198,9 +2198,10 @@ void handleRoot() {
   flush(); web.sendContent_P(PIN_TOOL);
   if (!setupMode) { flush(); web.sendContent_P(STAMP_TOOL); }   // for people without automatic labels, so it sits low on the page
   flush(); web.sendContent_P(LOG_TOOL);
-  h += "<p style=\"margin:18px 4px 30px;text-align:center\"><small>Found a problem or have an idea? "
-       "<a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues\" target=_blank rel=noopener>Report it on GitHub</a> "
-       "(paste the Troubleshooting log above into it if something isn't working).</small></p>";
+  h += "<p style=\"margin:18px 4px 30px;text-align:center\"><small><b>BTL Print Bridge is a free hobby project with no paid support.</b> "
+       "Stuck? Search the problem, or paste the Troubleshooting log into an AI assistant. Found a bug or have an idea? "
+       "<a href=\"https://github.com/BTLtech1/esp32-label-printer-bridge/issues\" target=_blank rel=noopener>Open an issue on GitHub</a> "
+       "with the log and I'll look when I can.</small></p>";
   flush();
   web.sendContent("");
 }
