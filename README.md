@@ -280,4 +280,6 @@ Made by [BTL](https://btlstore.com). I designed and tested this; the code was wr
 
 MIT. See `LICENSE`.
 
+Text on the bridge's own labels (voice labels and the text buttons) is drawn with [stb_truetype](https://github.com/nothings/stb) by Sean Barrett (MIT / public domain, `btl-printer/stb_truetype.h`) in Atkinson Hyperlegible Bold by the Braille Institute, cut down to plain keyboard characters (`btl-printer/label_font.h`), SIL Open Font License 1.1 (`licenses/AtkinsonHyperlegible-OFL.txt`).
+
 The Wi-Fi QR code button uses the QR Code generator library by Project Nayuki (`btl-printer/qrcodegen.c`, `qrcodegen.h`), MIT License; its copyright notice is kept at the top of those files.

@@ -39,10 +39,18 @@
 #include "numwords.h"
 #include "improv_serial.h"
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
+// Smooth text for the bridge's own labels (voice, buttons): stb_truetype (Sean Barrett, MIT / public domain)
+// drawing Atkinson Hyperlegible Bold (SIL OFL 1.1). Glyph pictures go in PSRAM.
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_malloc(x, u) ((void)(u), ps_malloc(x))
+#define STBTT_free(x, u) ((void)(u), free(x))
+#include "stb_truetype.h"
+#include "label_font.h"
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.32.0"
+#define FIRMWARE_VERSION "1.33.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1008,6 +1016,50 @@ static void drawText(uint8_t *bm, int rowb, int W, int H, int x, int y, const St
             if (xx >= 0 && yy >= 0 && xx < W && yy < H) bm[yy * rowb + (xx >> 3)] |= 0x80 >> (xx & 7);
       }
     }
+  }
+}
+
+// ---- smooth text (1.33.0): the label font drawn at any size, edges cut at half grey for a thermal printer
+static stbtt_fontinfo labelFontInfo;
+static bool labelFontOk() {
+  static int ok = -1;
+  if (ok < 0) ok = stbtt_InitFont(&labelFontInfo, LABEL_FONT, stbtt_GetFontOffsetForIndex(LABEL_FONT, 0)) ? 1 : 0;
+  return ok == 1;
+}
+// Width in pixels of s at this scale (characters the font lacks count as "?").
+static int smoothWidth(const String &s, float scale) {
+  float w = 0;
+  for (size_t i = 0; i < s.length(); i++) {
+    int c = (uint8_t)s[i]; if (c < 32 || c > 126) c = '?';
+    int adv, lsb; stbtt_GetCodepointHMetrics(&labelFontInfo, c, &adv, &lsb);
+    w += adv * scale;
+  }
+  return (int)ceilf(w);
+}
+// Draws s with its baseline at y, starting at x, into a 1-bit picture (1 = black, rowb bytes per row).
+static void drawSmooth(uint8_t *bm, int rowb, int W, int H, float x, int y, const String &s, float scale) {
+  for (size_t i = 0; i < s.length(); i++) {
+    int c = (uint8_t)s[i]; if (c < 32 || c > 126) c = '?';
+    int adv, lsb; stbtt_GetCodepointHMetrics(&labelFontInfo, c, &adv, &lsb);
+    int x0, y0, x1, y1; float sx = x - floorf(x);
+    stbtt_GetCodepointBitmapBoxSubpixel(&labelFontInfo, c, scale, scale, sx, 0, &x0, &y0, &x1, &y1);
+    int gw = x1 - x0, gh = y1 - y0;
+    if (gw > 0 && gh > 0) {
+      uint8_t *g = (uint8_t *)ps_malloc(gw * gh);
+      if (g) {
+        stbtt_MakeCodepointBitmapSubpixel(&labelFontInfo, g, gw, gh, gw, scale, scale, sx, 0, c);
+        int ox = (int)floorf(x) + x0, oy = y + y0;
+        for (int yy = 0; yy < gh; yy++) {
+          int py = oy + yy; if (py < 0 || py >= H) continue;
+          for (int xx = 0; xx < gw; xx++) {
+            int px = ox + xx; if (px < 0 || px >= W || g[yy * gw + xx] < 128) continue;
+            bm[py * rowb + (px >> 3)] |= 0x80 >> (px & 7);
+          }
+        }
+        free(g);
+      }
+    }
+    x += adv * scale;
   }
 }
 
@@ -2747,35 +2799,43 @@ static bool printTextLabel(String t, bool keepCase) {
   int W, H; if (!voiceLabelSize(W, H)) return false;
   int RB = W / 8;
   int margin = max(8, min(W, H) / 16);
-  String lines[24]; int nl = 0, best = 0;
-  // Words stay whole if any size fits that way; only very long words get split across lines.
+  if (!labelFontOk()) return false;
+  int asc, desc, gap; stbtt_GetFontVMetrics(&labelFontInfo, &asc, &desc, &gap);
+  String lines[24]; int nl = 0; float best = 0;
+  // The biggest size where the words fit: words stay whole if any size allows it; only very long words get
+  // split across lines. Sizes step down by about 4% from the full label height.
   for (int pass = 0; pass < 2 && !best; pass++) {
-    for (int sc = 40; sc >= 1; sc--) {
-      int per = (W - 2 * margin + sc) / (6 * sc); if (per < 1) continue;
+    for (float px = H - 2 * margin; px >= 10 && !best; px *= 0.96f) {
+      float sc = stbtt_ScaleForPixelHeight(&labelFontInfo, px);
+      int lh = (int)ceilf((asc - desc) * sc * 1.05f), maxW = W - 2 * margin;
       nl = 0; String cur = ""; bool ok = true;
       for (int i = 0; i < nw && ok; i++) {
         String w = words[i];
         if (w == "\n") { if (cur.length()) { lines[nl++] = cur; cur = ""; } continue; }
-        if ((int)w.length() > per) {
+        if (smoothWidth(w, sc) > maxW) {
           if (!pass) { ok = false; break; }
           if (cur.length()) { lines[nl++] = cur; cur = ""; }
-          while ((int)w.length() > per && nl < 23) { lines[nl++] = w.substring(0, per); w = w.substring(per); }
+          while (smoothWidth(w, sc) > maxW && nl < 23) {
+            int k = 1; while (k < (int)w.length() && smoothWidth(w.substring(0, k + 1), sc) <= maxW) k++;
+            lines[nl++] = w.substring(0, k); w = w.substring(k);
+          }
         }
-        if (!cur.length()) cur = w; else if ((int)(cur.length() + 1 + w.length()) <= per) cur += " " + w; else { lines[nl++] = cur; cur = w; }
+        if (!cur.length()) cur = w;
+        else if (smoothWidth(cur + " " + w, sc) <= maxW) cur += " " + w;
+        else { lines[nl++] = cur; cur = w; }
         if (nl >= 23) ok = false;
       }
       if (ok && cur.length()) lines[nl++] = cur;
-      if (ok && nl * 10 * sc - 3 * sc <= H - 2 * margin) { best = sc; break; }
+      if (ok && nl > 0 && nl * lh <= H - 2 * margin) best = px;
     }
   }
   if (!best) return false;
   uint8_t *bm = (uint8_t *)ps_calloc(RB * H, 1);
   if (!bm) return false;
-  int sc = best, lh = 10 * sc, top = (H - (nl * lh - 3 * sc)) / 2;
-  for (int i = 0; i < nl; i++) {
-    int w = lines[i].length() * 6 * sc - sc;
-    drawText(bm, RB, W, H, (W - w) / 2, top + i * lh, lines[i], sc);
-  }
+  float sc = stbtt_ScaleForPixelHeight(&labelFontInfo, best);
+  int lh = (int)ceilf((asc - desc) * sc * 1.05f), top = (H - nl * lh) / 2;
+  for (int i = 0; i < nl; i++)
+    drawSmooth(bm, RB, W, H, (W - smoothWidth(lines[i], sc)) / 2.0f, top + i * lh + (int)lroundf(asc * sc), lines[i], sc);
   bool ok = sendLabelBitmap(bm, W, H);
   free(bm);
   return ok;
@@ -2882,19 +2942,23 @@ static bool printQrLabel(const String &payload, String caption) {
   if (!qrcodegen_encodeText(payload.c_str(), tmp, qr, qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) return false;
   int W, H; if (!voiceLabelSize(W, H)) return false;
   int RB = W / 8, size = qrcodegen_getSize(qr), margin = max(8, min(W, H) / 16);
-  caption.toUpperCase();
-  int maxChars = (W - 2 * margin + 1) / 6; if ((int)caption.length() > maxChars) caption = caption.substring(0, maxChars);
-  int cs = 0; for (int sc = 3; sc >= 1 && caption.length(); sc--) if ((int)caption.length() * 6 * sc - sc <= W - 2 * margin) { cs = sc; break; }
-  int capH = cs ? 10 * cs : 0;
+  // caption in the smooth font, at most about a ninth of the label tall, shrunk to fit the width
+  float csc = 0; int capH = 0, cAsc = 0;
+  if (caption.length() && labelFontOk()) {
+    int asc, desc, gap; stbtt_GetFontVMetrics(&labelFontInfo, &asc, &desc, &gap);
+    for (float px = max(14, H / 9); px >= 10; px -= 1) { float sc = stbtt_ScaleForPixelHeight(&labelFontInfo, px); if (smoothWidth(caption, sc) <= W - 2 * margin) { csc = sc; break; } }
+    if (csc) { capH = (int)ceilf((asc - desc) * csc * 1.25f); cAsc = (int)lroundf(asc * csc); }
+  }
+  int cs = csc > 0;
   int m = min(W - 2 * margin, H - 2 * margin - capH) / size;
-  if (m < 2 && cs) { cs = 0; capH = 0; m = min(W, H) - 2 * margin; m /= size; }
+  if (m < 2 && cs) { cs = 0; csc = 0; capH = 0; m = min(W, H) - 2 * margin; m /= size; }
   if (m < 2) return false;   // too small to scan on this label size
   uint8_t *bm = (uint8_t *)ps_calloc(RB * H, 1);
   if (!bm) return false;
   int qs = size * m, top = (H - qs - capH) / 2, left = (W - qs) / 2;
   for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) if (qrcodegen_getModule(qr, x, y))
     for (int yy = top + y * m; yy < top + (y + 1) * m; yy++) for (int xx = left + x * m; xx < left + (x + 1) * m; xx++) bm[yy * RB + (xx >> 3)] |= 0x80 >> (xx & 7);
-  if (cs) drawText(bm, RB, W, H, (W - ((int)caption.length() * 6 * cs - cs)) / 2, top + qs + 3 * cs, caption, cs);
+  if (cs) drawSmooth(bm, RB, W, H, (W - smoothWidth(caption, csc)) / 2.0f, top + qs + (capH - cAsc) / 2 + cAsc - capH / 8, caption, csc);
   bool ok = sendLabelBitmap(bm, W, H);
   free(bm);
   return ok;
