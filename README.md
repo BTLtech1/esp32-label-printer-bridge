@@ -137,16 +137,18 @@ hotspot). Hold the ear board's BOOT button, say the label, let go.
 2. Within 5 minutes, switch the ear board on and press its record key once. The voice page shows "paired".
 3. Set the label size under **Label size** on the bridge's main page (shared with the button labels). Each label prints the words as big as they fit.
 
-With more than one ear board, give each a name on the voice page (**Name this ear**, for example "Kitchen
-ear"): it shows next to the board's address, on the main page and on the Compare page. The bridge remembers the
-name for that board even after **Forget**. The page also says which kind of ear it is (plain wiring or the
-Waveshare audio board, standard or BabyTalk speech model).
+One bridge takes up to 4 ear boards: tap **Pair another ear** and press the new ear's record key. Each ear has
+its own row on the voice page with its name, kind (plain wiring or the Waveshare audio board, standard or BabyTalk
+speech model), firmware version and **Update** button. Give each a name there (**Name this ear**, for example
+"Kitchen ear"): heard labels then say which ear they came from, and the bridge remembers the name for that board
+even after **Forget**.
 
 The voice page also shows the ear's firmware version, with an **Update the ear** button when a newer one is
 out: the bridge passes the update to the ear over the air, so the ear never needs your Wi-Fi.
 
-**Comparing two ears** (for example the standard ear and the BabyTalk edition): pair each ear with its own
-bridge, open **Compare two ears** from either voice page, and type the other bridge's address. Hold both record
+**Comparing two ears** (for example the standard ear and the BabyTalk edition): pair both ears with one bridge
+and open **Compare two ears** from its voice page (or pair each with its own bridge and type the other bridge's
+address). Hold both record
 keys and say it once: the two results line up in one row. Type what you'll say first and the rows are marked
 right or wrong for you; download the results as a CSV. The rows stay in that browser only.
 
