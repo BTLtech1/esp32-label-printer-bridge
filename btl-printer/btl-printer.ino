@@ -50,7 +50,7 @@
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.33.0"
+#define FIRMWARE_VERSION "1.33.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -3238,7 +3238,9 @@ void forgetEar() {
 static void earNowService() {
   EarMsg m;
   while (earQ && xQueueReceive(earQ, &m, 0) == pdTRUE) {
-    if (!earPaired && !memcmp(m.d, "BTLH", 4) && earPairUntil && millis() < earPairUntil) {
+    // While pairing is on, any message from an ear pairs it, not only its "hello" (BTLH): an ear that still thinks
+    // it has a bridge says hello only every 30 s, but a press of its record key is sent at once.
+    if (!earPaired && earPairUntil && millis() < earPairUntil) {
       memcpy(earMac, m.mac, 6); earPaired = true; earPairUntil = 0;
       Preferences p; p.begin("bridge", false); p.putBytes("earmac", earMac, 6); p.end();
       earNameLoad();   // a board named before gets its name back
@@ -3356,7 +3358,7 @@ var b=document.createElement('b');b.textContent=j.text?'"'+j.text+'"':'(nothing)
 var s=document.createElement('small');s.textContent=(j.by?' ('+j.by+')':'')+(j.printed?', printed.':'.')+(j.note?' '+j.note:'');d.append(s);return d}
 function tick(){fetch('/voice.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
 if(first){first=false;$('vp').checked=j.print;$('vd').checked=j.digits;last=j.seq}$('vsz').textContent=(+j.w)+' \u00d7 '+(+j.h)+' in'+(j.flip?', turned 180\u00b0':'');
-$('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+(j.earname?': '+j.earname:'')+' ('+j.earmac+')':j.pairing>0?'pairing: make sure the ear board is switched on ('+j.pairing+' s left)':'not paired';
+$('em').textContent=j.earmac?(j.listening?'listening...':j.heard>=0&&j.heard<90?'connected':'paired')+(j.earname?': '+j.earname:'')+' ('+j.earmac+')':j.pairing>0?'pairing: press the ear board\'s record key ('+j.pairing+' s left)':'not paired';
 $('emp').style.display=j.earmac||j.pairing>0?'none':'';$('emf').style.display=j.earmac?'':'none';
 $('enr').style.display=j.earmac?'':'none';$('ek').textContent=j.earmac?kind(j.earver):'';
 $('sm').textContent=j.earmac&&j.earver?'This ear has the '+(j.earver.indexOf('bt')==0?'BabyTalk':'standard')+' one now. ':'';

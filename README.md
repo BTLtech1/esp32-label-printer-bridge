@@ -134,7 +134,7 @@ bridge over the air (no router needed, so it also works away from home, through 
 hotspot). Hold the ear board's BOOT button, say the label, let go.
 
 1. Open the bridge's page, then **Voice page** (or go to `http://<your bridge>/voice`), and tap **Pair**.
-2. Switch the ear board on within 5 minutes. The voice page shows "paired".
+2. Within 5 minutes, switch the ear board on and press its record key once. The voice page shows "paired".
 3. Set the label size under **Label size** on the bridge's main page (shared with the button labels). Each label prints the words as big as they fit.
 
 With more than one ear board, give each a name on the voice page (**Name this ear**, for example "Kitchen
