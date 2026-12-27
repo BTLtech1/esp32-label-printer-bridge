@@ -17,7 +17,7 @@ label{display:flex;align-items:center;gap:12px;min-height:44px;color:#c5cad2}inp
 h2{font-size:15px;color:#9aa1ab;margin:16px 0 8px;font-weight:600}#rc{display:flex;flex-wrap:wrap;gap:8px}#rc button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
 a{color:#f2c200;display:inline-block;padding:12px 0}</style>
 <main><div id=lab><div id=h>Tap here, then the microphone on your keyboard, and say the label</div><textarea id=t aria-label="Label words" autocomplete=off autocapitalize=sentences enterkeyhint=done rows=1></textarea></div>
-<button id=p type=button disabled>Print</button><div id=m role=status></div>
+<button id=p type=button disabled>Print</button><div id=m role=status></div><button id=g type=button style="width:100%;margin-top:4px">Print the last one again</button>
 <div class=r><button id=a type=button aria-label="Fewer copies">&minus;</button><span id=n>1</span><button id=b type=button aria-label="More copies">+</button><select id=z aria-label="Label size"></select><button id=c type=button>Clear</button></div>
 <label style="margin-top:8px"><input type=checkbox id=au>Print by itself 3 seconds after I stop talking</label><label><input type=checkbox id=cp checked>Capital letters</label>
 <div id=rw hidden><h2>Recent (tap to use again)</h2><div id=rc></div></div><a href=/>Bridge settings</a></main>
@@ -38,13 +38,13 @@ function stop(){clearInterval(tm);tm=0;$('p').textContent=n>1?'Print '+n:'Print'
 function arm(){stop();if(!$('au').checked||!words().trim())return;left=3;tm=setInterval(function(){left--;if(left<=0){stop();go()}else $('p').textContent='Printing in '+left+'... tap to print now'},1000)}
 function rec(){var r=[];try{r=JSON.parse(st('recent')||'[]')}catch(e){}return Array.isArray(r)?r:[]}
 function show(){var r=rec();$('rw').hidden=!r.length;$('rc').textContent='';r.forEach(function(x){var b=document.createElement('button');b.type='button';b.textContent=x;b.onclick=function(){stop();t.value=x;t.blur();msg('');fit()};$('rc').append(b)})}
-function go(){var x=words().trim();stop();if(!x||busy)return;busy=true;fit();msg('Printing...');t.blur();
-var f=new URLSearchParams();f.set('text',x);f.set('n',n);f.set('caps',$('cp').checked?1:0);var ac=new AbortController(),to=setTimeout(function(){ac.abort()},30000);
+function go(ag){ag=ag===true;var x=words().trim();stop();if((!x&&!ag)||busy)return;busy=true;fit();msg('Printing...');t.blur();
+var f=new URLSearchParams();if(ag)f.set('again',1);else f.set('text',x);f.set('n',n);f.set('caps',$('cp').checked?1:0);var ac=new AbortController(),to=setTimeout(function(){ac.abort()},30000);
 fetch('/say',{method:'POST',body:f,signal:ac.signal}).then(function(r){return r.text().then(function(y){if(!r.ok)throw y;
-st('recent',JSON.stringify([x].concat(rec().filter(function(q){return q!=x})).slice(0,12)));show();msg(y);if(words().trim()==x)t.value='';n=1;$('n').textContent=1})})
+msg(y);if(!ag){st('recent',JSON.stringify([x].concat(rec().filter(function(q){return q!=x})).slice(0,12)));show();if(words().trim()==x)t.value=''}n=1;$('n').textContent=1})})
 .catch(function(e){msg(typeof e=='string'?e:"Can't reach the bridge. Is this phone on the same Wi-Fi?",1)}).then(function(){clearTimeout(to);busy=false;stop();fit()})}
 t.addEventListener('input',function(){msg('');fit();arm()});t.addEventListener('focus',function(){stop()});
-$('lab').onclick=function(){t.focus()};$('p').onclick=go;$('c').onclick=function(){stop();t.value='';msg('');fit();t.focus()};
+$('lab').onclick=function(){t.focus()};$('p').onclick=function(){go()};$('g').onclick=function(){go(true)};$('c').onclick=function(){stop();t.value='';msg('');fit();t.focus()};
 $('a').onclick=function(){n=Math.max(1,n-1);$('n').textContent=n;stop()};$('b').onclick=function(){n=Math.min(20,n+1);$('n').textContent=n;stop()};
 S=[[1,1],[2,1],[2.25,1.25],[3,2],[4,2],[4,6]];if(!S.some(function(s){return s[0]==W&&s[1]==H}))S.unshift([W,H]);
 S.forEach(function(s){var o=document.createElement('option');o.value=s.join('x');o.textContent=s[0]+' \u00d7 '+s[1]+' in';$('z').append(o)});$('z').value=W+'x'+H;

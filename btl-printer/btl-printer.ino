@@ -52,7 +52,7 @@
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.36.0"
+#define FIRMWARE_VERSION "1.36.1"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -2850,6 +2850,8 @@ static bool printVoiceLabel(String t) { return printTextLabel(t, false); }
 
 // The phone page and its address for shortcuts: POST /say with text=words (n=copies, caps=0 keeps small letters)
 // prints them at the shared Label size, wrapped and as big as they fit. The answer is one plain line.
+// With again=1 it prints the last spoken or phone label once more (kept until the bridge restarts).
+static String lastWords; static bool lastWordsCaps = true;
 void handleSayPage() {
   String h = FPSTR(SAY_PAGE);
   h.replace("@W@", String(cfgVoiceW, 2)); h.replace("@H@", String(cfgVoiceH, 2));
@@ -2857,7 +2859,9 @@ void handleSayPage() {
   web.send(200, "text/html", h);
 }
 void handleSay() {
-  std::string raw = web.arg("text").c_str(), plain;
+  bool again = web.arg("again") == "1", caps = again ? lastWordsCaps : web.arg("caps") != "0";
+  if (again && !lastWords.length()) { web.send(404, "text/plain", "Nothing to print again yet."); return; }
+  std::string raw = (again ? lastWords : web.arg("text")).c_str(), plain;
   if (raw.size() > 600) { web.send(400, "text/plain", "That's too long for a label."); return; }
   plainLetters(raw, plain);
   String t = plain.c_str(); t.trim();
@@ -2866,7 +2870,8 @@ void handleSay() {
   if (!printerReady) { web.send(503, "text/plain", "The bridge has no printer connected (is it on?)"); return; }
   if (batchBusy()) { web.send(503, "text/plain", "The printer is busy with fliers. Try again in a moment."); return; }
   int done = 0;
-  while (done < n && printTextLabel(t, web.arg("caps") == "0")) { done++; feedDogs(); }
+  while (done < n && printTextLabel(t, !caps)) { done++; feedDogs(); }
+  if (done) { lastWords = t; lastWordsCaps = caps; }
   String one = t; one.replace("\n", " ");
   logEvent("Phone: " + String(done == n ? "printed \"" : "COULDN'T print \"") + one + "\"" + (n > 1 ? " x " + String(done) : String("")));
   if (done == n) web.send(200, "text/plain", "Printed \"" + one + "\"" + (n > 1 ? " x " + String(n) : String("")));
@@ -3104,7 +3109,7 @@ void voiceDeliver(String t, const String &extra = "") {   // extra: a remark to 
   if (!t.length()) voiceNote = "Didn't hear any words. Talk a bit louder or closer to the mic.";
   else if (!cfgVoicePrint) voiceNote = "Printing is off on the voice page.";
   else if (!printerReady) voiceNote = "Heard it, but no printer is connected.";
-  else { voicePrinted = printVoiceLabel(t); if (!voicePrinted) voiceNote = "The printer didn't take the label."; }
+  else { voicePrinted = printVoiceLabel(t); if (voicePrinted) { lastWords = t; lastWordsCaps = true; } if (!voicePrinted) voiceNote = "The printer didn't take the label."; }
   if (extra.length()) voiceNote += (voiceNote.length() ? " " : "") + extra;
   voiceSeq++;
   VoiceHit &h = voiceRecent[voiceSeq % VOICE_RECENT];
