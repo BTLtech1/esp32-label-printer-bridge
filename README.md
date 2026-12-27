@@ -177,7 +177,7 @@ Store up to 7 print jobs on the bridge and print them with the board's **BOOT** 
    - **Press again** during a batch to stop it.
    - The bridge's page has a Print button and a Copies box for each flier too.
 
-A flier is saved exactly as your printer's driver made it, so reprint it on the same kind of printer.
+A flier is saved exactly as your printer's driver made it. If you later plug in a printer that uses the other language (ZPL or TSPL), the bridge translates the flier while printing it (firmware 1.37.0 or newer); the saved flier isn't changed. This works for picture fliers, which is what Windows label drivers normally make and what **Load a file here** always makes. If one can't be translated, nothing prints and **Last event** tells you to load it again from its PDF or picture.
 
 **Or make a flier straight from a file:** click **Load a file here** in the flier's box, pick a PDF or a picture (PNG, JPG), check the label size and preview, and click **Save flier**. For a one-off label that you don't want to keep, use the **Print a file** card instead: pick the file and click **Print now**. Each PDF page becomes one label. The file is converted in your browser using the printer language set under Settings, and goes only to the bridge.
 

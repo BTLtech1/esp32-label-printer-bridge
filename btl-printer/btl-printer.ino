@@ -39,6 +39,9 @@
 #include "numwords.h"
 #include "say_page.h"         // the phone page
 #include "voice_pc.h"         // recordings from an ear board for the PC helper (Whisper)
+#define FL_ALLOC(n) ps_malloc(n)
+#define FL_REALLOC(p, n) ps_realloc(p, n)
+#include "flier_lang.h"       // saved fliers in the other printer language (ZPL <-> TSPL)
 #include "improv_serial.h"
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 // Smooth text for the bridge's own labels (voice, buttons): stb_truetype (Sean Barrett, MIT / public domain)
@@ -52,7 +55,7 @@
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.36.1"
+#define FIRMWARE_VERSION "1.37.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -652,6 +655,48 @@ void fixZplMedia(uint8_t *b, int n, MediaFix &s) {
   }
 }
 
+// ---- fliers saved for a printer that speaks the other language (1.37.0, see flier_lang.h)
+static bool flInflate(const uint8_t *in, size_t inLen, uint8_t *out, size_t outLen) {
+  tinfl_decompressor *inf = (tinfl_decompressor *)malloc(sizeof(tinfl_decompressor));
+  if (!inf) return false;
+  tinfl_init(inf);
+  size_t i = inLen, o = outLen;
+  tinfl_status st = tinfl_decompress(inf, in, &i, out, out, &o, TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+  free(inf);
+  return (st == TINFL_STATUS_DONE || st == TINFL_STATUS_HAS_MORE_OUTPUT) && o == outLen;
+}
+static uint8_t *flJob = nullptr; static size_t flJobLen = 0;   // the translated flier, kept while its copies print
+// At the start of a flier: is it in the language this printer uses? If not, translate it.
+// false = it can't be translated (logged); nothing is printed.
+static bool flierPrepare(int n) {
+  free(flJob); flJob = nullptr; flJobLen = 0;
+  if (langAsk || langCheckPending) return true;                 // this printer's language isn't known: don't guess, send it as saved
+  File f = FFat.open(flierPath(n)); if (!f) return true;        // the normal path reports it
+  size_t len = f.size(); int r = f.read(netBuf, min(len, min(sizeof netBuf, (size_t)1024)));
+  FlLang from = r > 0 ? flLang(netBuf, r) : FL_UNKNOWN, to = cfgLang == "tspl" ? FL_TSPL : FL_ZPL;
+  if (from == FL_UNKNOWN || from == to) { f.close(); return true; }
+  FlConv *c = new FlConv(); uint8_t *in = (uint8_t *)ps_malloc(len + 1);
+  bool ok = in && f.seek(0);
+  size_t got = 0; while (ok && got < len) { int k = f.read(in + got, min(len - got, (size_t)16384)); if (k <= 0) break; got += k; feedDogs(); }
+  f.close();
+  String why;
+  if (!in || got != len) { ok = false; why = "not enough memory"; }
+  if (ok) {
+    c->in = in; c->len = len; c->inflate = flInflate; c->to = to;
+    ok = from == FL_ZPL ? c->zpl() : c->tspl();
+    if (ok) { flJob = c->out.p; flJobLen = c->out.n; c->out.p = nullptr; } else why = c->why.c_str();
+  }
+  feedDogs();
+  free(in); delete c;
+  const char *a = from == FL_ZPL ? "ZPL" : "TSPL", *b = to == FL_ZPL ? "ZPL" : "TSPL";
+  if (ok) logNote((flierLabel(n) + ": translated from " + a + " to " + b + " for this printer").c_str());
+  else {
+    logEvent(flierLabel(n) + " NOT printed: saved in " + a + ", this printer uses " + b + ". Load it again from its PDF or picture");
+    logNote(("Can't translate it: " + why).c_str());
+  }
+  return ok;
+}
+
 void serviceFlierJob() {
   if (cancelPending && !jobLeft) {
     // ZPL printers (Rongta, Zebra-style) drop anything still queued in their memory on "~JA" (cancel all).
@@ -659,11 +704,14 @@ void serviceFlierJob() {
     cancelPending = false;
     if (cfgLang == "zpl" && printerReady) printerWrite((const uint8_t *)"~JA\r\n", 5);
   }
-  if (!jobLeft) return;
-  File f = FFat.open(flierPath(jobFlier));
-  bool ok = (bool)f;
+  if (!jobLeft) { if (flJob) { free(flJob); flJob = nullptr; } return; }
+  if (!jobDone && !flierPrepare(jobFlier)) { jobLeft = 0; redUntil = millis() + 700; return; }
+  File f; bool ok = true;
+  if (flJob) {                             // translated for this printer
+    for (size_t p = 0; ok && p < flJobLen; p += sizeof netBuf) { ok = printerWrite(flJob + p, min(sizeof netBuf, flJobLen - p)); serviceButtons(); }
+  } else { f = FFat.open(flierPath(jobFlier)); ok = (bool)f; }
   MediaFix mf;
-  while (ok) {
+  while (ok && f) {
     int r = f.read(netBuf, sizeof netBuf);
     if (r <= 0) break;
     fixZplMedia(netBuf, r, mf);
@@ -1466,7 +1514,7 @@ var me;list().then(function(j){me=j;fl=picked(j.fliers);if(!j.fliers.length)thro
 return fetch(base+'/fliers.json',{cache:'no-store'}).then(function(r){return r.json()}).catch(function(){throw "Couldn't reach that board. Is it on, on the same Wi-Fi, and updated?"})})
 .then(function(o){var old={};(o.fliers||[]).forEach(function(f){old[f.n]=f});
 var msg='Send to '+(o.board||t)+' ('+(o.printer||'no printer plugged in')+')?\n\nCopying: '+fl.map(nm).join(', ')+'\n\nOn that board this replaces: '+fl.map(function(f){return old[f.n]?nm(old[f.n]):'Flier '+f.n+' (empty)'}).join(', ');
-if(o.lang&&me.lang&&o.lang!=me.lang)msg+='\n\nCareful: that board is set to '+o.lang.toUpperCase()+' and this one to '+me.lang.toUpperCase()+', so these fliers will probably print garbage there.';
+if(o.lang&&me.lang&&o.lang!=me.lang&&parseFloat((o.version||'0').replace(/^1\./,''))<37)msg+='\n\nCareful: that board is set to '+o.lang.toUpperCase()+' and this one to '+me.lang.toUpperCase()+', so these fliers will probably print garbage there. Update that board first: from version 1.37 it translates them by itself.';
 if(!confirm(msg))throw 'Cancelled.';
 btn.disabled=true;return each(fl,function(f,i){m.textContent='Sending '+(i+1)+' of '+fl.length+'...';return get(f.n).then(function(b){return put(base,f,b)})})})
 .then(function(){m.textContent='Done. Sent '+fl.length+' flier(s).'}).catch(say(m,"Sending failed. Check the other board is on and try again.")).then(function(){btn.disabled=false})};
