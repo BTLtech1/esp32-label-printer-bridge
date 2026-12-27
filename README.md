@@ -5,6 +5,7 @@ Turn a cheap USB label printer into a **Wi-Fi printer** with a ~$10 ESP32-S3 boa
 - **Print from any computer over Wi-Fi.** Add the bridge as a normal network printer and keep using your printer's own driver. Every app's Print button works.
 - **Works with most cheap USB label printers.** The bridge doesn't need to understand your printer. It passes along exactly what your computer's driver sends (ZPL, TSPL, EPL, raster, whatever the printer uses).
 - **Stamp item codes onto shipping labels by hand** (for sites you haven't set up automatic labels for). Pick a PDF of 4×6 labels on the bridge's page, type a code like `G3` for each, print.
+- **Print labels from a phone.** Open `http://<your bridge>/say`, tap the label, talk with the phone keyboard's microphone, and print. Add it to the home screen and it opens like an app. Shortcuts apps can print too: send a POST request to the same address with a form field called `text` (optional: `n` copies, `caps=0` to keep small letters).
 - **Print text from the bridge's page.** Type a few words, see a preview sized to your label, print. No driver needed (ZPL or TSPL printers).
 - **Status light.** The board's colour LED shows green = ready, blue = printing, red = no printer, yellow = waiting to save a flier, purple = setup mode.
 - **Updates over Wi-Fi.** The bridge's page checks for new versions; click **Update now**, no cables needed.

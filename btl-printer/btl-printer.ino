@@ -37,6 +37,7 @@
 #endif
 #include "config.h"
 #include "numwords.h"
+#include "say_page.h"         // the phone page
 #include "voice_pc.h"         // recordings from an ear board for the PC helper (Whisper)
 #include "improv_serial.h"
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
@@ -51,7 +52,7 @@
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.35.0"
+#define FIRMWARE_VERSION "1.36.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -1219,7 +1220,7 @@ input{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;box-sizing
 
 // "Print text" card: the browser draws the text, turns it into a black-and-white image and
 // sends it in the printer's language (ZPL or TSPL) to /raw, which streams it to the printer.
-const char TEXT_TOOL[] PROGMEM = R"HTML(<div class=card><b>Print text</b><br><small>Type a few words; they're sized to fill the label.</small>
+const char TEXT_TOOL[] PROGMEM = R"HTML(<div class=card><b>Print text</b><br><small>Type a few words; they wrap and grow to fill the label. On a phone, use the simpler <a href=/say>phone page</a>.</small>
 <textarea id=tt rows=3 style="width:100%;box-sizing:border-box;margin-top:8px;padding:10px;font:inherit;border:1px solid #ccc;border-radius:8px">FRAGILE</textarea>
 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">
 <span>Label</span><input id=tw type=number step=0.1 min=0.5 value=4 style=width:70px><span>&times;</span><input id=th type=number step=0.1 min=0.5 value=6 style=width:70px><span>in</span>
@@ -1236,10 +1237,14 @@ function st(k,v){try{if(v===undefined)return localStorage.getItem('btl_'+k);loca
 K.forEach(function(k){var v=st(k);if(v!==null){if(k=='tb')$(k).checked=v=='1';else $(k).value=v}});
 function draw(){var dpi=203,land=$('to').value=='1',W=Math.ceil(Math.round((parseFloat($('tw').value)||4)*dpi)/8)*8,H=Math.round((parseFloat($('th').value)||6)*dpi);
 var c=$('tc');c.width=W;c.height=H;var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,W,H);x.fillStyle='#000';
-var L=$('tt').value.split('\n'),aw=land?H:W,ah=land?W:H,m=Math.round(dpi*0.12),wt=$('tb').checked?'700 ':'400 ';
-x.font=wt+'100px Arial,Helvetica,sans-serif';var wd=1;L.forEach(function(l){wd=Math.max(wd,x.measureText(l).width)});
-var s=Math.max(8,Math.floor(Math.min((ah-2*m)/(L.length*1.15),(aw-2*m)*100/wd)));
-x.save();if(land){x.translate(W,0);x.rotate(Math.PI/2)}x.font=wt+s+'px Arial,Helvetica,sans-serif';x.textAlign='center';x.textBaseline='middle';
+var aw=land?H:W,ah=land?W:H,m=Math.round(Math.min(aw,ah)*0.06),wt=$('tb').checked?'700 ':'400 ',F='px Arial,Helvetica,sans-serif',L=[],s=0,mw=aw-2*m;
+// the biggest size where the words fit; words are only split when no size takes them whole
+function wrap(z,cut){x.font=wt+z+F;var o=[],bad=false;$('tt').value.split('\n').forEach(function(l){var c='';l.split(' ').forEach(function(w){if(!w)return;
+var j=c?c+' '+w:w;if(x.measureText(j).width<=mw){c=j;return}if(c)o.push(c);c=w;if(x.measureText(w).width>mw){if(!cut){bad=true;return}
+while(c.length>1&&x.measureText(c).width>mw){var k=1;while(k<c.length&&x.measureText(c.slice(0,k+1)).width<=mw)k++;o.push(c.slice(0,k));c=c.slice(k)}}});o.push(c)});return bad?null:o}
+for(var p=0;p<2&&!s;p++)for(var z=ah-2*m;z>=10;z*=.96){var o=wrap(z,p);if(o&&o.length*z*1.15<=ah-2*m){s=Math.floor(z);L=o;break}}
+if(!s){s=10;L=wrap(10,1)}
+x.save();if(land){x.translate(W,0);x.rotate(Math.PI/2)}x.font=wt+s+F;x.textAlign='center';x.textBaseline='middle';
 var lh=s*1.15,top=ah/2-lh*(L.length-1)/2;L.forEach(function(l,i){x.fillText(l,aw/2,top+i*lh)});x.restore();return{x:x,W:W,H:H}}
 function save(){K.forEach(function(k){st(k,k=='tb'?($(k).checked?'1':'0'):$(k).value)});draw()}
 K.forEach(function(k){$(k).addEventListener('input',save)});$('tb').addEventListener('change',save);draw();
@@ -2843,6 +2848,31 @@ static bool printTextLabel(String t, bool keepCase) {
 }
 static bool printVoiceLabel(String t) { return printTextLabel(t, false); }
 
+// The phone page and its address for shortcuts: POST /say with text=words (n=copies, caps=0 keeps small letters)
+// prints them at the shared Label size, wrapped and as big as they fit. The answer is one plain line.
+void handleSayPage() {
+  String h = FPSTR(SAY_PAGE);
+  h.replace("@W@", String(cfgVoiceW, 2)); h.replace("@H@", String(cfgVoiceH, 2));
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(200, "text/html", h);
+}
+void handleSay() {
+  std::string raw = web.arg("text").c_str(), plain;
+  if (raw.size() > 600) { web.send(400, "text/plain", "That's too long for a label."); return; }
+  plainLetters(raw, plain);
+  String t = plain.c_str(); t.trim();
+  int n = web.hasArg("n") ? constrain((int)web.arg("n").toInt(), 1, 20) : 1;
+  if (!t.length()) { web.send(400, "text/plain", "No words to print."); return; }
+  if (!printerReady) { web.send(503, "text/plain", "The bridge has no printer connected (is it on?)"); return; }
+  if (batchBusy()) { web.send(503, "text/plain", "The printer is busy with fliers. Try again in a moment."); return; }
+  int done = 0;
+  while (done < n && printTextLabel(t, web.arg("caps") == "0")) { done++; feedDogs(); }
+  String one = t; one.replace("\n", " ");
+  logEvent("Phone: " + String(done == n ? "printed \"" : "COULDN'T print \"") + one + "\"" + (n > 1 ? " x " + String(done) : String("")));
+  if (done == n) web.send(200, "text/plain", "Printed \"" + one + "\"" + (n > 1 ? " x " + String(n) : String("")));
+  else web.send(500, "text/plain", done ? "Only " + String(done) + " of " + String(n) + " printed." : String("The printer didn't take it, or the words don't fit this label size."));
+}
+
 // Sends a 1-bit picture (1 = black, W/8 bytes per row) as one label in the printer's language.
 static bool sendLabelBitmap(uint8_t *bm, int W, int H) {
   const int DPI = 203; int RB = W / 8;
@@ -3811,6 +3841,9 @@ void setup() {
   web.on("/set-lang", [] { if (!pwBlocked()) handleSetLang(); });
   web.on("/voice", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Voice labels (" + hostName + ")</title>"); h += "<p><a href=/>&larr; Back to the bridge</a></p>"; h += FPSTR(VOICE_PAGE); web.send(200, "text/html", h); });
   web.on("/voice.json", handleVoiceJson);
+  web.on("/say", HTTP_GET, handleSayPage);
+  web.on("/say", HTTP_POST, handleSay);   // printing stays open, like the other print buttons
+  web.on("/label-icon.png", [] { web.sendHeader("Cache-Control", "max-age=604800"); web.send_P(200, "image/png", (const char *)LABEL_ICON, sizeof LABEL_ICON); });
   web.on("/compare", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Compare ears (" + hostName + ")</title>"); h += "<p><a href=/voice>&larr; Voice labels</a></p>"; h += FPSTR(COMPARE_PAGE); web.send(200, "text/html", h); });
   web.on("/voice-set", [] { if (!pwBlocked()) handleVoiceSet(); });
   web.on("/ear-update", HTTP_POST, [] { if (!pwBlocked()) handleEarUpdDone(); }, [] { if (pwAuthed()) handleEarUpdUpload(); });

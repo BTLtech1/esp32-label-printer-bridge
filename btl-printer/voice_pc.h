@@ -58,21 +58,35 @@ struct AudSlot {
   }
 };
 
+// The label font has plain letters only: curly quotes, dashes and accents become their plain forms, emoji are dropped.
+static inline void plainLetter(uint32_t u, std::string &t) {
+  static const char *latin = "AAAAAA\1CEEEEIIIIDNOOOOOxOUUUUY\2\3aaaaaa\4ceeeeiiiidnooooo/ouuuuy\2y";   // U+00C0 to U+00FF
+  if (u < 128) t += u < 32 && u != '\n' ? ' ' : (char)u;
+  else if (u == 0x2019 || u == 0x2018) t += '\'';
+  else if (u == 0x201C || u == 0x201D) t += '"';
+  else if (u >= 0x2010 && u <= 0x2014) t += '-';
+  else if (u == 0x2026) t += "...";
+  else if (u == 0xA0) t += ' ';
+  else if (u >= 0xC0 && u <= 0xFF) { char c = latin[u - 0xC0]; if (c == 1) t += "AE"; else if (c == 2) t += "th"; else if (c == 3) t += "ss"; else if (c == 4) t += "ae"; else t += c; }
+  }
+static inline void plainLetters(const std::string &s, std::string &o) {   // UTF-8 in, plain letters out
+  for (size_t i = 0; i < s.size(); i++) {
+    unsigned char c = s[i];
+    if (c < 0x80) { plainLetter(c, o); continue; }
+    if (c < 0xC0) continue;
+    int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1; uint32_t u = c & (0x3F >> n);
+    while (n-- && i + 1 < s.size() && ((unsigned char)s[i + 1] & 0xC0) == 0x80) u = u << 6 | (s[++i] & 0x3F);
+    plainLetter(u, o);
+  }
+}
+
 // The PC's answer: the first "text":"..." in the JSON body, made fit for a label. false = no text field in it.
 static inline bool voicePcText(const std::string &r, std::string &o) {
   o.clear();
   size_t k = r.find("\"text\"");
   if (k == std::string::npos || (k = r.find(':', k)) == std::string::npos || (k = r.find('"', k)) == std::string::npos) return false;
   std::string t;
-  auto put = [&](uint32_t u) {   // the label font has plain letters only
-    static const char *latin = "AAAAAA\1CEEEEIIIIDNOOOOOxOUUUUY\2\3aaaaaa\4ceeeeiiiidnooooo/ouuuuy\2y";   // U+00C0 to U+00FF
-    if (u < 128) t += u < 32 ? ' ' : (char)u;
-    else if (u == 0x2019 || u == 0x2018) t += '\'';
-    else if (u == 0x201C || u == 0x201D) t += '"';
-    else if (u >= 0x2010 && u <= 0x2014) t += '-';
-    else if (u == 0xA0) t += ' ';
-    else if (u >= 0xC0 && u <= 0xFF) { char c = latin[u - 0xC0]; if (c == 1) t += "AE"; else if (c == 2) t += "th"; else if (c == 3) t += "ss"; else if (c == 4) t += "ae"; else t += c; }
-  };
+  auto put = [&](uint32_t u) { plainLetter(u, t); };
   bool closed = false;
   for (size_t i = k + 1; i < r.size(); i++) {
     unsigned char c = r[i];
