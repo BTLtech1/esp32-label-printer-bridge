@@ -152,13 +152,17 @@ address). Hold both record
 keys and say it once: the two results line up in one row. Type what you'll say first and the rows are marked
 right or wrong for you; download the results as a CSV. The rows stay in that browser only.
 
+**Using a PC for better accuracy** (optional, being tested): the [BTL Voice Helper](pc-helper) runs a bigger speech
+model (Whisper) on a Windows PC at home. While it runs, the standard ear also sends its recording to the bridge, the PC turns
+it into text, and that prints. When the PC is off, the ear's own words print as usual. It is off until you set it up, and
+the recording stays on your home network. The ear-to-bridge radio link isn't encrypted.
+
 After 5 minutes without a press the ear board dozes (radio off) to save battery; pressing BOOT wakes it
 and starts listening in the same press. You can also wire it: the ear board's TX (GPIO 17) to the
 bridge's GPIO 18, and GND to GND.
 
 Install the ear board's firmware from [btltech1.github.io/btl-ear](https://btltech1.github.io/btl-ear/)
-([source](https://github.com/BTLtech1/btl-ear)). It is built on Oído, and its speech model is for personal and
-hobby use only (no commercial use, including inside a business): see that repo's licence notes.
+([source](https://github.com/BTLtech1/btl-ear)). The speech models' credits and licences are in that repo's notes.
 
 ## Saved fliers
 

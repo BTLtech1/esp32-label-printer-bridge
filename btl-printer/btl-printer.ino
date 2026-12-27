@@ -37,6 +37,7 @@
 #endif
 #include "config.h"
 #include "numwords.h"
+#include "voice_pc.h"         // recordings from an ear board for the PC helper (Whisper)
 #include "improv_serial.h"
 #include "qrcodegen.h"          // QR codes for the Wi-Fi guest label (Project Nayuki, MIT)
 // Smooth text for the bridge's own labels (voice, buttons): stb_truetype (Sean Barrett, MIT / public domain)
@@ -50,7 +51,7 @@
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.34.0"
+#define FIRMWARE_VERSION "1.35.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -3066,7 +3067,7 @@ void serviceLink() {
 struct VoiceHit { uint32_t seq = 0; String text, note, by, from; bool printed = false; };
 static VoiceHit voiceRecent[VOICE_RECENT];
 static String voiceFrom;   // address of the ear that heard it ("" = the wired one)
-void voiceDeliver(String t) {
+void voiceDeliver(String t, const String &extra = "") {   // extra: a remark to show beside the result
   t.trim();
   if (cfgVoiceDigits) t = String(spokenNumbersToDigits(std::string(t.c_str())).c_str());
   voiceText = t; voiceNote = ""; voicePrinted = false;
@@ -3074,10 +3075,11 @@ void voiceDeliver(String t) {
   else if (!cfgVoicePrint) voiceNote = "Printing is off on the voice page.";
   else if (!printerReady) voiceNote = "Heard it, but no printer is connected.";
   else { voicePrinted = printVoiceLabel(t); if (!voicePrinted) voiceNote = "The printer didn't take the label."; }
+  if (extra.length()) voiceNote += (voiceNote.length() ? " " : "") + extra;
   voiceSeq++;
   VoiceHit &h = voiceRecent[voiceSeq % VOICE_RECENT];
   h.seq = voiceSeq; h.text = voiceText; h.note = voiceNote; h.by = voiceBy; h.from = voiceFrom; h.printed = voicePrinted;
-  logEvent("Voice: heard \"" + t + "\"" + (voicePrinted ? ", printed" : ""));
+  logEvent("Voice: heard \"" + t + "\"" + (voicePrinted ? ", printed" : "") + (extra.length() ? ". " + extra : String("")));
 }
 
 // ---- ear boards. Up to EAR_MAX can be paired with this bridge at once, each with its own name, firmware version
@@ -3178,6 +3180,169 @@ static int earAdd(const uint8_t *mac) {
   return -1;
 }
 
+struct EarMsg { uint8_t mac[6]; uint8_t len; char d[251]; };
+extern int earUpdState;
+
+// ---- a PC on the home network that turns the ear's recordings into text more accurately (the BTL Voice Helper in
+// pc-helper/, which runs Whisper). Off until its address is set on the voice page. Only while the PC answers, the ears
+// are asked (the "1" in "BTLA1") to send their recordings along with their own words; the words are printed as before
+// whenever anything goes wrong. A task of its own talks to the PC, so printing and the web page never wait for it.
+static AudSlot aud;
+static portMUX_TYPE audMux = portMUX_INITIALIZER_UNLOCKED;   // pieces arrive in the radio's task
+static volatile uint32_t pcIp = 0;     // the PC's address, 0 = off
+static volatile uint16_t pcPort = 8090;
+static volatile bool pcUp = false;     // it answered last time
+static TaskHandle_t pcTask = nullptr;
+static String audEarText, audBy, audFrom;       // the ear's own words for the recording at the PC
+static std::string pcSaid; static const char *pcErr = nullptr; static uint32_t pcMs = 0;   // the PC's answer (valid in AUD_DONE)
+
+static String pcText() { return pcIp ? IPAddress(pcIp).toString() + ":" + String(pcPort) : String(""); }
+static bool homeAddress(const IPAddress &ip) { return ip[0] == 10 || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31); }
+
+// Is something answering there? (whisper-server shows a page at /)
+static bool pcProbe() {
+  WiFiClient cl;
+  if (!cl.connect(IPAddress(pcIp), pcPort, 1500)) return false;
+  cl.print("GET / HTTP/1.0\r\nHost: btl\r\nConnection: close\r\n\r\n");
+  uint32_t t0 = millis(); String l;
+  while (millis() - t0 < 3000 && l.length() < 32) {
+    if (cl.available()) { char c = cl.read(); if (c == '\n') break; l += c; } else if (!cl.connected()) break; else delay(5);
+  }
+  cl.stop();
+  return l.startsWith("HTTP/") && l.indexOf(" 200") > 0;
+}
+// Sends the recording as a WAV file and reads the text. nullptr = fine, else what went wrong.
+static const char *pcTranscribe(std::string &said) {
+  WiFiClient cl;
+  if (!cl.connect(IPAddress(pcIp), pcPort, 2000)) return "The PC didn't answer";
+  cl.setNoDelay(true);
+  const char *B = "----btlvoice7f3a";
+  String head = String("--") + B + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+  String tail = String("\r\n--") + B + "\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--" + B +
+                "\r\nContent-Disposition: form-data; name=\"temperature\"\r\n\r\n0.0\r\n--" + B + "--\r\n";
+  const uint32_t n = aud.samples, pad = n < 19200 ? max((uint32_t)4800, 24000 - n) : 4800;   // quiet at the end; Whisper dislikes very short files
+  const uint32_t data = (n + pad) * 2;
+  uint8_t h[44];
+  auto w32 = [&](int o, uint32_t v) { h[o] = v; h[o + 1] = v >> 8; h[o + 2] = v >> 16; h[o + 3] = v >> 24; };
+  memcpy(h, "RIFF", 4); w32(4, 36 + data); memcpy(h + 8, "WAVEfmt ", 8); w32(16, 16); h[20] = 1; h[21] = 0; h[22] = 1; h[23] = 0;
+  w32(24, 16000); w32(28, 32000); h[32] = 2; h[33] = 0; h[34] = 16; h[35] = 0; memcpy(h + 36, "data", 4); w32(40, data);
+  cl.print("POST /inference HTTP/1.1\r\nHost: " + pcText() + "\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=" + B +
+           "\r\nContent-Length: " + String(head.length() + 44 + data + tail.length()) + "\r\n\r\n");
+  cl.print(head); cl.write(h, 44);
+  static int16_t pcm[1024];
+  btl_adpcm_t st = {0, 0};
+  for (uint32_t o = 0; o < n + pad; ) {
+    int k = 1024;
+    if (o < n) { if (n - o < 1024) k = n - o; btl_adpcm_decode(&st, aud.buf + o / 2, k, pcm); }   // o is always even here
+    else { if (n + pad - o < 1024) k = n + pad - o; memset(pcm, 0, sizeof pcm); }
+    if (cl.write((const uint8_t *)pcm, k * 2) != (size_t)k * 2) { cl.stop(); return "The PC stopped taking the recording"; }
+    o += k;
+  }
+  cl.print(tail);
+  std::string r; size_t body = 0; long want = -1;
+  const uint32_t t0 = millis();
+  while (millis() - t0 < 15000 && r.size() < 16384) {
+    int a = cl.available();
+    if (a > 0) {
+      uint8_t b[256]; int k = cl.read(b, min(a, (int)sizeof b)); if (k > 0) r.append((char *)b, k);
+      if (!body && (body = r.find("\r\n\r\n")) != std::string::npos) {
+        body += 4;
+        String hd(r.substr(0, body).c_str()); hd.toLowerCase();
+        int c = hd.indexOf("content-length:"); if (c >= 0) want = hd.substring(c + 15).toInt();
+      } else if (body == std::string::npos) body = 0;
+      if (body && want >= 0 && r.size() >= body + want) break;
+    } else if (!cl.connected()) break;
+    else delay(5);
+  }
+  cl.stop();
+  if (r.empty()) return "The PC took too long";
+  if (r.compare(0, 5, "HTTP/") || r.find(" 200") > 12 || !body || !voicePcText(r.substr(body), said)) return "The PC sent something unexpected";
+  return nullptr;
+}
+static void pcTaskRun(void *) {
+  uint32_t failed = 0;
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(pcUp ? 30000 : 10000));
+    if (aud.state == AUD_AT_PC) {
+      uint32_t t0 = millis();
+      pcErr = WiFi.status() == WL_CONNECTED && pcIp ? pcTranscribe(pcSaid) : "The PC can't be reached";
+      pcMs = millis() - t0;
+      if (pcErr) pcUp = false;
+      aud.state = AUD_DONE;
+      continue;
+    }
+    if (!pcIp || WiFi.status() != WL_CONNECTED) { pcUp = false; continue; }
+    bool ok = pcProbe();
+    failed = ok ? 0 : failed + 1;
+    if (ok) pcUp = true; else if (failed >= 2 || !pcUp) pcUp = false;   // one missed look can be a busy PC
+  }
+}
+// "192.168.1.20" or "192.168.1.20:8090", empty = off. Home network addresses only: recordings never go to the internet.
+static bool pcSet(String v, bool save) {
+  v.trim(); if (v.startsWith("http://")) v = v.substring(7); while (v.endsWith("/")) v.remove(v.length() - 1);
+  uint32_t ip = 0; int port = 8090;
+  if (v.length()) {
+    int c = v.indexOf(':'); if (c >= 0) { port = v.substring(c + 1).toInt(); v = v.substring(0, c); }
+    IPAddress a; if (!a.fromString(v) || !homeAddress(a) || port < 1 || port > 65535) return false;
+    ip = (uint32_t)a;
+  }
+  if (ip && !aud.buf) aud.buf = (uint8_t *)ps_malloc(AUD_MAX_BYTES);
+  if (ip && !pcTask) xTaskCreatePinnedToCore(pcTaskRun, "voicepc", 8192, nullptr, 1, &pcTask, 0);
+  bool changed = ip != pcIp || port != pcPort;
+  if (changed) { pcIp = 0; pcUp = false; pcPort = port; pcIp = ip; }
+  if (save && changed) { Preferences p; p.begin("bridge", false); p.putString("vpc", pcText()); p.end(); logEvent(ip ? "Voice: PC helper set to " + pcText() : String("Voice: PC helper turned off")); }
+  if (pcTask) xTaskNotifyGive(pcTask);   // look for it right away
+  return true;
+}
+static const char *earHello() { return pcUp && !setupMode ? "BTLA1" : "BTLA0"; }
+
+// messages about a recording; true when the message was one of these
+static bool audMessage(const EarMsg &m, int ei) {
+  if (m.d[3] != 'W' && m.d[3] != 'Z') return false;
+  uint8_t out[230]; int n = 5;
+  if (m.d[3] == 'W') {
+    bool ok = pcUp && !(earUpdState >= 1 && earUpdState <= 3);
+    portENTER_CRITICAL(&audMux);
+    ok = ok && aud.offer(m.mac, (const uint8_t *)m.d, m.len, millis());
+    portEXIT_CRITICAL(&audMux);
+    memcpy(out, ok ? "BTLG" : "BTLN", 4); out[4] = m.d[4];
+  } else {
+    portENTER_CRITICAL(&audMux);
+    n = aud.finish(m.mac, (const uint8_t *)m.d, m.len, millis(), out);
+    portEXIT_CRITICAL(&audMux);
+  }
+  esp_now_send(ears[ei].mac, out, n);
+  return true;
+}
+// The ear's words arrived. If its recording did too, the PC gets it and the words wait; false = print the words now.
+static bool audToPc(const Ear &e, const String &words, const String &by) {
+  if (aud.state != AUD_GETTING && aud.state != AUD_READY) return false;
+  if (memcmp(aud.mac, e.mac, 6)) return false;
+  if (aud.state != AUD_READY || millis() - aud.at > 5000 || !pcTask) { aud.state = AUD_FREE; return false; }
+  audEarText = words; audEarText.trim(); audBy = by; audFrom = macText(e.mac);
+  aud.state = AUD_AT_PC;
+  xTaskNotifyGive(pcTask);
+  return true;
+}
+static void servicePc() {
+  static bool wasUp = false;
+  if (pcUp != wasUp) {
+    wasUp = pcUp;
+    if (pcIp) logEvent(wasUp ? "Voice: the PC helper at " + pcText() + " is answering: it turns the recordings into text" : "Voice: the PC helper doesn't answer: labels use the ear's own words");
+    for (Ear &e : ears) if (e.used && esp_now_is_peer_exist(e.mac)) esp_now_send(e.mac, (const uint8_t *)earHello(), 5);   // else they hear it at their next check-in
+  }
+  if (aud.state != AUD_DONE) return;
+  voiceFrom = audFrom;
+  if (!pcErr && pcSaid.length()) {
+    voiceBy = audBy + ", by the PC";
+    voiceDeliver(String(pcSaid.c_str()), "The ear itself heard \"" + audEarText + "\". The PC took " + String(pcMs / 1000.0f, 1) + " s.");
+  } else {
+    voiceBy = audBy;
+    voiceDeliver(audEarText, pcErr ? String(pcErr) + ", so these are the ear's own words." : String("The PC heard no words, so these are the ear's own."));
+  }
+  aud.state = AUD_FREE;
+}
+
 static void earHandle(const String &l, const char *how, int ei) {   // ei: which paired ear, -1 = the wired one
   Ear *e = ei >= 0 ? &ears[ei] : nullptr;
   if (!earSeen) { earSeen = true; logEvent(String("Ear board connected (") + how + ")"); }
@@ -3188,7 +3353,9 @@ static void earHandle(const String &l, const char *how, int ei) {   // ei: which
     // say which ear when there's more than one to tell apart, or it has a name
     voiceBy = String(how) + (e && (e->name.length() || earCount() > 1) ? ", " + earShort(*e) : String(""));
     voiceFrom = e ? macText(e->mac) : String("");
-    String t = l.substring(4); voiceDeliver(t);
+    String t = l.substring(4);
+    if (e && audToPc(*e, t, voiceBy)) { earListenRefresh(); return; }   // the PC has the recording: its text prints instead
+    voiceDeliver(t);
   } else if (l.startsWith("BTLE")) {
     String s = l.substring(4); s.trim(); if (s.length() > 80) s = s.substring(0, 80);
     if (e) e->status = s; else wireStatus = s;
@@ -3197,10 +3364,10 @@ static void earHandle(const String &l, const char *how, int ei) {   // ei: which
   earListenRefresh();
 }
 
-struct EarMsg { uint8_t mac[6]; uint8_t len; char d[251]; };
 static QueueHandle_t earQ = nullptr;
 static void onEarNow(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
   if (!earQ || len < 4 || memcmp(data, "BTL", 3)) return;
+  if (data[3] == 'S') { portENTER_CRITICAL(&audMux); aud.piece(info->src_addr, data, len, millis()); portEXIT_CRITICAL(&audMux); return; }   // a piece of a recording
   EarMsg m; memcpy(m.mac, info->src_addr, 6); m.len = len > 250 ? 250 : len; memcpy(m.d, data, m.len); m.d[m.len] = 0;
   xQueueSend(earQ, &m, 0);
 }
@@ -3312,7 +3479,9 @@ void handleEarUpdDone() {
 void startEarLink() {
   Serial1.begin(115200, SERIAL_8N1, EAR_RX_PIN, -1);   // the wired ear board's text
   Preferences p; p.begin("bridge", true);
-  cfgVoicePrint = p.getBool("vprint", true); cfgVoiceFlip = p.getBool("vflip", false); cfgVoiceDigits = p.getBool("vdigits", true); cfgVoiceW = p.getFloat("vw", 1.0f); cfgVoiceH = p.getFloat("vh", 1.0f); p.end();
+  cfgVoicePrint = p.getBool("vprint", true); cfgVoiceFlip = p.getBool("vflip", false); cfgVoiceDigits = p.getBool("vdigits", true); cfgVoiceW = p.getFloat("vw", 1.0f); cfgVoiceH = p.getFloat("vh", 1.0f);
+  String pc = p.getString("vpc", ""); p.end();
+  if (pc.length()) pcSet(pc, false);
   earsLoad();
   if (esp_now_init() != ESP_OK) { logNote("Voice: the over-the-air ear link didn't start"); return; }
   earQ = xQueueCreate(8, sizeof(EarMsg));
@@ -3345,7 +3514,7 @@ static void earNowService() {
     }
     Ear &e = ears[ei];
     e.heardAt = millis();
-    if (earUpdReply(m, ei)) continue;
+    if (earUpdReply(m, ei) || audMessage(m, ei)) continue;
     if (!memcmp(m.d, "BTLH", 4)) {
       // Answer on the radio that's up: the home Wi-Fi one, or the hotspot one when it's away from home (setup mode)
       wifi_interface_t ifx = (WiFi.getMode() & WIFI_MODE_STA) && !setupMode ? WIFI_IF_STA : WIFI_IF_AP;
@@ -3355,7 +3524,7 @@ static void earNowService() {
         esp_now_peer_info_t pi = {}; memcpy(pi.peer_addr, e.mac, 6); pi.channel = 0; pi.ifidx = ifx; pi.encrypt = false;
         esp_now_add_peer(&pi);
       }
-      esp_now_send(e.mac, (const uint8_t *)"BTLA", 4);
+      esp_now_send(e.mac, (const uint8_t *)earHello(), 5);
       // older ear firmware never says which version it is; ask now and then (it answers only if it can update)
       if (!e.version.length() && !(earUpdState >= 1 && earUpdState <= 3) && millis() - e.queryAt > 60000) { e.queryAt = millis(); esp_now_send(e.mac, (const uint8_t *)"BTLQ", 4); }
       continue;
@@ -3369,6 +3538,7 @@ void serviceEar() {
   earListenRefresh();
   if (earPairUntil && millis() > earPairUntil) { earPairUntil = 0; logEvent("Voice: no new ear board called while pairing was on"); }
   earNowService();
+  servicePc();
   earUpdService();
   while (Serial1.available()) {
     char c = (char)Serial1.read();
@@ -3399,7 +3569,7 @@ void handleVoiceJson() {
              ",\"status\":\"" + jsonEsc(n ? n->status : wireStatus) + "\",\"heard\":" + String(n && n->heardAt ? (int)((millis() - n->heardAt) / 1000) : -1) +
              ",\"name\":\"" + jsonEsc(hostName) + "\",\"earver\":\"" + jsonEsc(n ? n->version : String("")) + "\",\"upd\":" + String(earUpdState) + ",\"updmsg\":\"" + jsonEsc(earUpdMsg) + "\",\"updpct\":" +
              String(earUpdSize ? (int)(100ULL * earUpdOff / earUpdSize) : 0) + ",\"updear\":\"" + (earUpdEar >= 0 ? macText(earUpdMac) : String("")) + "\"" +
-             ",\"wire\":\"" + jsonEsc(wireStatus) + "\",\"earmax\":" + String(EAR_MAX) + ",\"ears\":[";
+             ",\"pc\":\"" + pcText() + "\",\"pcup\":" + (pcUp ? "true" : "false") + ",\"wire\":\"" + jsonEsc(wireStatus) + "\",\"earmax\":" + String(EAR_MAX) + ",\"ears\":[";
   bool first = true;
   for (Ear &e : ears) if (e.used) {
     j += String(first ? "" : ",") + "{\"mac\":\"" + macText(e.mac) + "\",\"name\":\"" + jsonEsc(e.name) + "\",\"ver\":\"" + jsonEsc(e.version) + "\",\"status\":\"" + jsonEsc(e.status) +
@@ -3425,6 +3595,7 @@ void handleVoiceSet() {
   if (web.hasArg("w")) { float v = web.arg("w").toFloat(); if (v >= 0.4f && v <= 4.1f) { cfgVoiceW = v; p.putFloat("vw", v); } }
   if (web.hasArg("h")) { float v = web.arg("h").toFloat(); if (v >= 0.4f && v <= 12.0f) { cfgVoiceH = v; p.putFloat("vh", v); } }
   p.end();
+  if (web.hasArg("pc") && !pcSet(web.arg("pc"), true)) { web.send(400, "text/plain", "type the PC's home network address, for example 192.168.1.20 (or leave it empty to turn this off)"); return; }
   // ?ear=<address> says which ear; without it, the one heard from last
   if (web.hasArg("earname")) { int ei = web.hasArg("ear") ? earFindText(web.arg("ear")) : earNewest(); if (ei >= 0) earNameSave(ears[ei], web.arg("earname")); }
   if (web.hasArg("forgetear")) { int ei = earFindText(web.arg("forgetear")); if (ei >= 0) earForget(ei); }
@@ -3444,12 +3615,18 @@ const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <sm
 <label style="display:block;margin-top:6px;font-weight:400"><input type=checkbox id=vd> Write numbers as digits (12, not twelve)</label>
 <div style="margin-top:10px"><small>Labels print at <b id=vsz>...</b>. Change it under <a href="/#lsize">Label size</a> on the bridge's main page (it's shared with the button labels).</small></div>
 <div style="margin-top:8px"><small>To change an ear's speech model, plug the ear into a computer by USB and install from <a href="https://btltech1.github.io/btl-ear/" target=_blank>the ear install page</a> (it has both models). Updating an ear here keeps the model it has.</small></div>
+<div style="margin-top:12px;padding-top:10px;border-top:1px solid #444"><b>Use a PC for better accuracy</b> <small>(optional, being tested)</small><br>
+<small>A Windows PC on your home network turns the recording into text with a bigger speech model (Whisper). When the PC is off, the ear's own words print as usual. Nothing goes to the internet.</small>
+<ul style="margin:6px 0 6px 18px;padding:0;font-size:13px"><li>Start the <a href="https://github.com/BTLtech1/esp32-label-printer-bridge/tree/main/pc-helper" target=_blank>BTL Voice Helper</a> on the PC: it shows the address to type here.</li><li>Works with the standard speech model's ears, on their newest firmware.</li><li>Turn it off while comparing two ears' own speech models.</li></ul>
+PC address <input id=pc placeholder="for example 192.168.1.20" style="width:190px"> <button id=pcs type=button>Save</button> <small id=pcm></small><br><small id=pct></small></div>
 <div style="margin-top:12px"><small><a href=/compare>Compare two ears</a> (two speech models side by side)</small></div>
 <div id=vo style="margin-top:12px;font-size:15px"></div></div>
-<script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true,blocks={},order=null;
+<script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true,blocks={},order=null,pcv=null;
 $('vp').onchange=function(){fetch('/voice-set?print='+(this.checked?1:0))};
 $('vd').onchange=function(){fetch('/voice-set?digits='+(this.checked?1:0))};
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
+$('pcs').onclick=function(){var m=$('pcm');m.textContent='';fetch('/voice-set?pc='+encodeURIComponent($('pc').value.trim())).then(function(r){return r.ok?'saved':r.status==403?'unlock the bridge\'s page first':r.text()}).then(function(t){m.textContent=t;if(t=='saved')pcv=null}).catch(function(){m.textContent="couldn't save: is the bridge reachable?"})};
+$('pc').onkeydown=function(e){if(e.key=='Enter')$('pcs').click()};
 function kind(v){if(!v)return '';var w=v.indexOf('btws-')==0||v.indexOf('ws-')==0,b=v.indexOf('bt')==0;return 'This one is the '+(w?'Waveshare audio board':'plain-wiring')+' kind, '+(b?'BabyTalk':'standard')+' speech model.'}
 var SITE='https://btltech1.github.io/btl-ear/',lat={std:'',ows:'',bt:'',ws:''};   // editions: standard; standard on the Waveshare audio board (ws-); BabyTalk (bt-); BabyTalk on the Waveshare board (btws-)
 fetch(SITE+'version.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){lat.std=j.version||'';lat.ows=j.ws||''}).catch(function(){});
@@ -3494,6 +3671,8 @@ function tick(){fetch('/voice.json',{cache:'no-store'}).then(function(r){return 
 var ears=j.ears||[],n=ears.length,max=j.earmax||1;
 if(first||j.seq<last){first=false;$('vp').checked=j.print;$('vd').checked=j.digits;last=j.seq}   // first look, or the bridge restarted
 $('vsz').textContent=(+j.w)+' \u00d7 '+(+j.h)+' in'+(j.flip?', turned 180\u00b0':'');
+if(j.pc!==pcv&&document.activeElement!=$('pc')){pcv=j.pc;$('pc').value=j.pc||''}
+$('pct').textContent=!j.pc?'Off.':j.pcup?'Connected: the PC turns recordings into text.':'No answer from '+j.pc+'. Is the BTL Voice Helper running there, and did Windows Firewall allow it on private networks?';
 var macs=ears.map(function(e){return e.mac}).join(',');
 if(macs!==order){order=macs;var nb={};$('el').textContent='';ears.forEach(function(e){nb[e.mac]=blocks[e.mac]||mk(e.mac);$('el').append(nb[e.mac].d)});blocks=nb}
 ears.forEach(function(e){upd(blocks[e.mac],e,j)});
