@@ -153,7 +153,7 @@ keys and say it once: the two results line up in one row. Type what you'll say f
 right or wrong for you; download the results as a CSV. The rows stay in that browser only.
 
 **Using a PC for better accuracy** (optional, being tested): the [BTL Voice Helper](pc-helper) runs a bigger speech
-model (Whisper) on a Windows PC at home. While it runs, the standard ear also sends its recording to the bridge, the PC turns
+model (Cohere Transcribe 2 or Whisper) on a Windows PC at home. While it runs, the standard ear also sends its recording to the bridge, the PC turns
 it into text, and that prints. When the PC is off, the ear's own words print as usual. It is off until you set it up, and
 the recording stays on your home network. The ear-to-bridge radio link isn't encrypted.
 
