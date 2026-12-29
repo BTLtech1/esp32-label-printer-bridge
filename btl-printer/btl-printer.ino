@@ -55,7 +55,7 @@
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.37.0"
+#define FIRMWARE_VERSION "1.38.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -580,6 +580,7 @@ int flierBatch[FLIER_COUNT + 1];   // copies printed by holding the button
 #define ACT_DATE    105   // today's date, with an optional "use by" date
 #define ACT_COUNT   106   // a counter: 1, 2, 3 / A, B, C / A1, A2 ... (hold the button to reset)
 #define ACT_WIFIQR  107   // a QR code guests scan to join the Wi-Fi
+#define ACT_CHECK   108   // asks the order queue right now and prints whether order labels can come through
 int btnAct[FLIER_COUNT + 1];
 String btnUrl[FLIER_COUNT + 1];
 // Settings for the built-in actions, one set per button. Field names double as the page's form names and
@@ -600,7 +601,7 @@ volatile bool pwResetPending = false;
 bool cfgBootRows = true;                  // BOOT clicked N times does what row (Button) N does; off: N clicks = Flier N
 bool cfgDblReprint = true;                // wired built-in buttons: double-click = the last label again (off: clicks = new copies)
 String btnLast[FLIER_COUNT + 1];          // what each built-in / link button printed last (double-click prints it again), until a restart
-bool validAct(int a) { return (a >= ACT_REPRINT && a <= ACT_WIFIQR) || (a >= 1 && a <= FLIER_COUNT); }
+bool validAct(int a) { return (a >= ACT_REPRINT && a <= ACT_CHECK) || (a >= 1 && a <= FLIER_COUNT); }
 bool validUrl(const String &u) { return u.length() < 300 && (u.startsWith("http://") || u.startsWith("https://")); }
 volatile int linkPending = 0, linkCopies = 0;   // a button set to "Print from a link" was pressed
 #define LINK_TIP "The bridge opens this link when the button is pressed and prints the text it gets back, fitted to the label size set under Label size. Use a page that answers in plain text, for example a weather report, a quote of the day or your own script. Double-click to print the last text again."
@@ -1896,7 +1897,7 @@ String btnCfgJson(int i) {
 void startClockIfNeeded() {
   static bool started = false;
   bool want = false;
-  for (int i = 1; i <= FLIER_COUNT; i++) if (btnAct[i] == ACT_DATE) want = true;
+  for (int i = 1; i <= FLIER_COUNT; i++) if (btnAct[i] == ACT_DATE || btnAct[i] == ACT_CHECK) want = true;
   if (want) { configTzTime(cfgTz.c_str(), "pool.ntp.org", "time.google.com"); started = true; }
   else if (started) { setenv("TZ", cfgTz.c_str(), 1); tzset(); }
 }
@@ -2248,7 +2249,8 @@ void handleRoot() {
            "<option value=" + String(ACT_RANDOM) + (btnAct[i] == ACT_RANDOM ? " selected" : "") + ">Roll dice, flip a coin or pick a number</option>"
            "<option value=" + String(ACT_DATE) + (btnAct[i] == ACT_DATE ? " selected" : "") + ">Print today's date (opened / use by)</option>"
            "<option value=" + String(ACT_COUNT) + (btnAct[i] == ACT_COUNT ? " selected" : "") + ">Count up: 1, 2, 3 or A, B, C</option>"
-           "<option value=" + String(ACT_WIFIQR) + (btnAct[i] == ACT_WIFIQR ? " selected" : "") + ">Print a Wi-Fi QR code for guests</option></select>"
+           "<option value=" + String(ACT_WIFIQR) + (btnAct[i] == ACT_WIFIQR ? " selected" : "") + ">Print a Wi-Fi QR code for guests</option>"
+           "<option value=" + String(ACT_CHECK) + (btnAct[i] == ACT_CHECK ? " selected" : "") + ">Check that order labels are connected</option></select>"
            "<small class=ok id=bs" + String(i) + "></small></div><div class=fhere></div>";
       const BtnCfg &c = bcfg[i]; String I = String(i);
       auto box = [&](int act, const String &inner) {   // that action's settings, then a Print button that works like pressing the button
@@ -2267,6 +2269,7 @@ void handleRoot() {
       h += box(ACT_LINK, "<input name=u" + I + " type=text inputmode=url autocomplete=off value=\"" + htmlEsc(btnUrl[i]) + "\" placeholder=\"https://... (a page that answers in plain text)\""
                          " title=\"" LINK_TIP "\" aria-label=\"Web link for button " + I + "\" style=\"flex:1;margin:0\">")
          + box(ACT_REPRINT, "<small>Prints the last label sent from a computer, this page or the order queue.</small>")
+         + box(ACT_CHECK, "<small>Asks your order queue right now and prints the answer: connected or not, and whether any labels are waiting.</small>")
          + box(ACT_PASS, "<span class=fg><small>Length</small>" + num("pl", c.plen, 70, "Password length") + "<small>characters</small></span>")
          + box(ACT_RANDOM, sel("rm", c.rmode, {"Dice (1 to 6)", "Coin flip", "A number from..."}) +
                            "<span class=\"fg rng\" style=\"display:" + String(c.rmode == 2 ? "inline-flex" : "none") + "\">" +
@@ -2344,7 +2347,7 @@ void handleRoot() {
          "if(v>=1&&v<=" + String(FLIER_COUNT) + "){if(used[v]){var m=document.createElement('small');m.textContent='Same flier as Button '+used[v]+': its Print and options are there.';slot.appendChild(m)}"
          "else{used[v]=i+1;var f=document.getElementById('f'+v);if(f)slot.appendChild(f)}}});"
          "pool.querySelectorAll('form.fl').forEach(function(){n++});ph.style.display=n?'':'none';"
-         "var d=false;A.forEach(function(s){if(s.value=='" + String(ACT_DATE) + "')d=true});document.getElementById('tzrow').style.display=d?'flex':'none'}"
+         "var d=false;A.forEach(function(s){if(s.value=='" + String(ACT_DATE) + "'||s.value=='" + String(ACT_CHECK) + "')d=true});document.getElementById('tzrow').style.display=d?'flex':'none'}"
          "document.querySelectorAll('select[name^=rm]').forEach(function(m){m.addEventListener('change',function(){m.parentNode.querySelector('.rng').style.display=m.value=='2'?'inline-flex':'none'})});"
          "function sv(){return fetch('/buttons',{method:'POST',body:new URLSearchParams(new FormData(document.getElementById('bf'))),redirect:'manual'})}"
          "document.querySelectorAll('.bp').forEach(function(b){b.onclick=function(){var k=b.dataset.k,m=document.getElementById('bs'+k);b.disabled=true;m.textContent='printing...';"
@@ -3061,9 +3064,41 @@ static bool reprintLast(int k, int copies) {
   logEvent("Button " + String(k) + (done ? " printed its last label again" + (done > 1 ? " x" + String(done) : String("")) : String(" FAILED to print its last label again")));
   return true;
 }
+// "Is everything connected?" (1.38.0): asks the order queue the way a real order does (same address, same token)
+// and says what happened. A waiting label isn't taken: the normal check prints it a few seconds later.
+static String orderCheckText(bool &good) {
+  good = false;
+  if (cfgQueueUrl.isEmpty()) return "NOT SET UP\nNo order queue is set on this bridge";
+  if (WiFi.status() != WL_CONNECTED) return "NOT CONNECTED\nNo Wi-Fi";
+  WiFiClientSecure tls; tls.setInsecure();   // as in pollQueue
+  HTTPClient http; http.setTimeout(8000); http.setConnectTimeout(8000);
+  const char *hdrs[] = {"X-Job-Id"};
+  if (!http.begin(tls, cfgQueueUrl + "/next")) return "NOT CONNECTED\nThe order queue address is wrong";
+  http.collectHeaders(hdrs, 1);
+  http.addHeader("X-Bridge-Accepts", "image/png");
+  http.addHeader("Authorization", "Bearer " + cfgQueueToken);
+  int code = http.GET();
+  String id = code == 200 ? http.header("X-Job-Id") : String("");
+  http.end();
+  if (code <= 0) return "NOT CONNECTED\nCan't reach the order queue. Is the internet down?";
+  if (code == 401 || code == 403) return "NOT CONNECTED\nThe order queue refused the token";
+  if (code != 200 && code != 204) return "NOT CONNECTED\nThe order queue has a problem (error " + String(code) + ")";
+  good = true;
+  if (code == 204 || printedBefore(id)) return "ORDERS CONNECTED\n0 labels waiting";   // printedBefore: just printed, the queue hasn't caught up
+  return "ORDERS CONNECTED\nLabels are waiting and print next";
+}
+static void serviceCheck(int k) {
+  bool good; String t = orderCheckText(good), said = t; said.replace("\n", ": ");
+  time_t now = time(nullptr);
+  if (now > 1700000000) { struct tm tm; localtime_r(&now, &tm); char b[16]; strftime(b, sizeof b, "%I:%M %p", &tm); t += "\n" + dateText(now) + " " + String(b[0] == '0' ? b + 1 : b); }
+  bool ok = printTextLabel(t, true);
+  if (good && ok) greenUntil = millis() + 1500; else redUntil = millis() + 1500;
+  logEvent("Button " + String(k) + " checked the orders: " + said + (ok ? "" : ". The label didn't print"));
+}
 static void serviceBuiltIn(int k, int copies) {
   BtnCfg &c = bcfg[k]; int a = btnAct[k];
   if (!printerReady) { logEvent("Button " + String(k) + " FAILED (printer not ready)"); return; }
+  if (a == ACT_CHECK) { serviceCheck(k); return; }   // always a fresh check, never a copy of an old one
   if (cfgDblReprint) { if (copies >= 2 && reprintLast(k, copies - 1)) return; copies = 1; }   // double-click: the last one again
   if (a == ACT_DATE && time(nullptr) < 1700000000) {
     redUntil = millis() + 700;

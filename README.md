@@ -204,6 +204,7 @@ Fliers and buttons share one box on the bridge's page: one row per button, and w
 - **Roll dice, flip a coin or pick a number** between two numbers you choose.
 - **Print today's date:** for example "Opened Dec 21 2026", with an optional "Use by" line some days later. The bridge sets its clock from internet time servers once it's on Wi-Fi (only while a button uses this); pick your time zone under the buttons.
 - **Count up:** numbers (1, 2, 3), letters (A … Z, AA, AB) or letter + number (A1 … A10, B1), with an optional prefix like "BIN ". Set the next value on the page, click **Start over**, or hold the button 2 seconds (the light flashes green).
+- **Check that order labels are connected:** asks your order queue right then, with the same address and token as real orders, and prints the answer: "Orders connected, 0 labels waiting", or what's wrong (no Wi-Fi, no internet, wrong token). Waiting labels aren't used up; they print right after. It can't see whether your store or Shippo made the label, only the way from the queue to the printer.
 - **Print a Wi-Fi QR code for guests:** phones scan it to join. Uses this bridge's own Wi-Fi, or a guest network you enter; that password stays on the board and isn't put in backups.
 
 **Label size:** one setting on the bridge's main page (width × length in inches, and "turn 180°") is used for voice labels and all of these buttons. Saved fliers and Print a file keep their own size.
