@@ -158,6 +158,13 @@ model (Cohere Transcribe 2 or Whisper) on a Windows PC at home. While it runs, t
 it into text, and that prints. When the PC is off, the ear's own words print as usual. It is off until you set it up, and
 the recording stays on your home network. The ear-to-bridge radio link isn't encrypted.
 
+**Using an online service instead** (optional, being tested, firmware 1.39.0 or newer): no PC needed. On the bridge's
+**Voice** page pick Cohere (Transcribe 2) or Groq (Whisper large), paste your own key and save. Both have a free plan;
+the page links to where you get a key and to the current limits. While it's on, **your recordings go to that company
+over the internet**. The connection is encrypted and checked, and the key stays on the board: the page never shows it
+again and it isn't put in backups. A connected PC is always used first, and if the service can't be reached or its limit
+is used up, the ear's own words print. Works with the standard speech model's ears.
+
 After 5 minutes without a press the ear board dozes (radio off) to save battery; pressing BOOT wakes it
 and starts listening in the same press. You can also wire it: the ear board's TX (GPIO 17) to the
 bridge's GPIO 18, and GND to GND.

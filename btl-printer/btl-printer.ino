@@ -55,7 +55,7 @@
 #include <time.h>
 #include "mbedtls/sha256.h"       // Wi-Fi setup over USB from the web installer (Improv protocol)
 
-#define FIRMWARE_VERSION "1.38.0"
+#define FIRMWARE_VERSION "1.39.0"
 ImprovSerial improv(Serial);
 extern String cfgSsid, cfgPass;
 void saveSettings();
@@ -3329,23 +3329,22 @@ static bool pcProbe() {
   cl.stop();
   return l.startsWith("HTTP/") && l.indexOf(" 200") > 0;
 }
-// Sends the recording as a WAV file and reads the text. nullptr = fine, else what went wrong.
-static const char *pcTranscribe(std::string &said) {
-  WiFiClient cl;
-  if (!cl.connect(IPAddress(pcIp), pcPort, 2000)) return "The PC didn't answer";
-  cl.setNoDelay(true);
+// Sends the recording as a WAV file and reads the answer. nullptr = got one (its status is in code), else what went wrong.
+// silent = send a moment of quiet instead (to try a key out).
+static const char *sendRecording(Client &cl, const String &host, const char *path, const String &auth, const char *const *fields, bool silent, int &code, std::string &body) {
   const char *B = "----btlvoice7f3a";
-  String head = String("--") + B + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
-  String tail = String("\r\n--") + B + "\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--" + B +
-                "\r\nContent-Disposition: form-data; name=\"temperature\"\r\n\r\n0.0\r\n--" + B + "--\r\n";
-  const uint32_t n = aud.samples, pad = n < 19200 ? max((uint32_t)4800, 24000 - n) : 4800;   // quiet at the end; Whisper dislikes very short files
+  String head;
+  for (; *fields; fields += 2) head += String("--") + B + "\r\nContent-Disposition: form-data; name=\"" + fields[0] + "\"\r\n\r\n" + fields[1] + "\r\n";
+  head += String("--") + B + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+  String tail = String("\r\n--") + B + "--\r\n";
+  const uint32_t n = silent ? 0 : aud.samples, pad = n < 19200 ? max((uint32_t)4800, 24000 - n) : 4800;   // quiet at the end; Whisper dislikes very short files
   const uint32_t data = (n + pad) * 2;
   uint8_t h[44];
   auto w32 = [&](int o, uint32_t v) { h[o] = v; h[o + 1] = v >> 8; h[o + 2] = v >> 16; h[o + 3] = v >> 24; };
   memcpy(h, "RIFF", 4); w32(4, 36 + data); memcpy(h + 8, "WAVEfmt ", 8); w32(16, 16); h[20] = 1; h[21] = 0; h[22] = 1; h[23] = 0;
   w32(24, 16000); w32(28, 32000); h[32] = 2; h[33] = 0; h[34] = 16; h[35] = 0; memcpy(h + 36, "data", 4); w32(40, data);
-  cl.print("POST /inference HTTP/1.1\r\nHost: " + pcText() + "\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=" + B +
-           "\r\nContent-Length: " + String(head.length() + 44 + data + tail.length()) + "\r\n\r\n");
+  cl.print(String("POST ") + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: BTL-Print-Bridge\r\nConnection: close\r\n" + (auth.length() ? "Authorization: Bearer " + auth + "\r\n" : String("")) +
+           "Content-Type: multipart/form-data; boundary=" + B + "\r\nContent-Length: " + String(head.length() + 44 + data + tail.length()) + "\r\n\r\n");
   cl.print(head); cl.write(h, 44);
   static int16_t pcm[1024];
   btl_adpcm_t st = {0, 0};
@@ -3353,49 +3352,141 @@ static const char *pcTranscribe(std::string &said) {
     int k = 1024;
     if (o < n) { if (n - o < 1024) k = n - o; btl_adpcm_decode(&st, aud.buf + o / 2, k, pcm); }   // o is always even here
     else { if (n + pad - o < 1024) k = n + pad - o; memset(pcm, 0, sizeof pcm); }
-    if (cl.write((const uint8_t *)pcm, k * 2) != (size_t)k * 2) { cl.stop(); return "The PC stopped taking the recording"; }
+    if (cl.write((const uint8_t *)pcm, k * 2) != (size_t)k * 2) { cl.stop(); return "stopped taking the recording"; }
     o += k;
   }
   cl.print(tail);
-  std::string r; size_t body = 0; long want = -1;
+  std::string r;
   const uint32_t t0 = millis();
-  while (millis() - t0 < 15000 && r.size() < 16384) {
+  bool done = false;
+  while (millis() - t0 < 15000 && r.size() < 16384 && !done) {
     int a = cl.available();
     if (a > 0) {
       uint8_t b[256]; int k = cl.read(b, min(a, (int)sizeof b)); if (k > 0) r.append((char *)b, k);
-      if (!body && (body = r.find("\r\n\r\n")) != std::string::npos) {
-        body += 4;
-        String hd(r.substr(0, body).c_str()); hd.toLowerCase();
-        int c = hd.indexOf("content-length:"); if (c >= 0) want = hd.substring(c + 15).toInt();
-      } else if (body == std::string::npos) body = 0;
-      if (body && want >= 0 && r.size() >= body + want) break;
-    } else if (!cl.connected()) break;
+      if (cl.available() <= 0) done = httpAnswer(r, false, code, body);
+    } else if (!cl.connected()) { done = httpAnswer(r, true, code, body); break; }
     else delay(5);
   }
   cl.stop();
-  if (r.empty()) return "The PC took too long";
-  if (r.compare(0, 5, "HTTP/") || r.find(" 200") > 12 || !body || !voicePcText(r.substr(body), said)) return "The PC sent something unexpected";
-  return nullptr;
+  if (r.empty()) return "took too long";
+  return done ? nullptr : "sent something unexpected";
 }
+static String pcErrText;
+static const char *pcTranscribe(std::string &said) {
+  WiFiClient cl;
+  if (!cl.connect(IPAddress(pcIp), pcPort, 2000)) return "The PC didn't answer";
+  cl.setNoDelay(true);
+  static const char *const F[] = {"response_format", "json", "temperature", "0.0", nullptr};
+  int code = 0; std::string body;
+  const char *e = sendRecording(cl, pcText(), "/inference", "", F, false, code, body);
+  if (!e && (code != 200 || !voicePcText(body, said))) e = "sent something unexpected";
+  if (!e) return nullptr;
+  pcErrText = String("The PC ") + e;
+  return pcErrText.c_str();
+}
+
+// ---- an online speech service instead of (or as well as) a PC (1.39.0). Off until someone picks one on the voice page
+// and gives it their own key: from then on recordings go to that company when no PC of theirs is answering. The
+// connection is checked against the usual certificate authorities, because the key and a voice go over it.
+struct OnlineSvc { const char *name, *host, *path; const char *fields[9]; };
+static const OnlineSvc ONLINE[] = {
+  {"", "", "", {nullptr}},
+  {"Cohere", "api.cohere.com", "/v2/audio/transcriptions", {"model", "cohere-transcribe-2.0", "language", "en", nullptr}},
+  {"Groq", "api.groq.com", "/openai/v1/audio/transcriptions", {"model", "whisper-large-v3", "language", "en", "response_format", "json", "temperature", "0", nullptr}},
+};
+#define ONLINE_COUNT ((int)(sizeof ONLINE / sizeof ONLINE[0]))
+extern const uint8_t caBundleStart[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t caBundleEnd[] asm("_binary_x509_crt_bundle_end");
+static volatile int onSvc = 0;                   // 0 = off, else its number in ONLINE
+static volatile bool onRefused = false, onTry = false, onWarm = false;   // key refused / try the key out / connect ahead
+static volatile uint32_t onPause = 0;            // asked to slow down: not before this time (0 = fine)
+static String onKey;                             // only changed while onSvc is 0 and the task isn't using it (onBusy)
+static volatile bool onBusy = false;
+static char onNote[120] = "";                    // how the last use went, for the voice page
+static WiFiClientSecure *onCl = nullptr; static uint32_t onClAt = 0;
+static bool onlineReady() { return onSvc && !onRefused && WiFi.status() == WL_CONNECTED && (!onPause || (int32_t)(millis() - onPause) >= 0); }
+
+static bool onConnect() {
+  if (onCl && onCl->connected() && millis() - onClAt < 15000) return true;
+  delete onCl; onCl = new WiFiClientSecure();
+  onCl->setCACertBundle(caBundleStart, caBundleEnd - caBundleStart);
+  onCl->setHandshakeTimeout(10); onCl->setTimeout(10000);
+  onClAt = millis();
+  if (onCl->connect(ONLINE[onSvc].host, 443, 6000)) return true;
+  char why[80] = ""; onCl->lastError(why, sizeof why);
+  char b[150]; snprintf(b, sizeof b, "Voice: no connection to %s (%s, %u bytes free)", ONLINE[onSvc].name, why, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)); logNote(b);
+  delete onCl; onCl = nullptr;
+  return false;
+}
+static const char *onTranscribe(std::string &said, bool silent) {
+  static String err;
+  int v = onSvc; if (!v) return "Online speech is off";
+  const OnlineSvc &o = ONLINE[v];
+  int code = 0; std::string body; const char *e = "can't be reached";
+  if (onConnect()) { e = sendRecording(*onCl, o.host, o.path, onKey, o.fields, silent, code, body); delete onCl; onCl = nullptr; }
+  if (!e && code == 200 && !voicePcText(body, said)) e = "sent something unexpected";
+  if (!e && code != 200) {
+    if (code == 401 || code == 403) { onRefused = true; e = "refused the key"; }
+    else if (code == 429) { onPause = (millis() + 60000) | 1; e = "says the free limit is used up for now"; }
+    else e = "has a problem";
+    std::string m; plainLetters(body.substr(0, 100), m);
+    char b[170]; snprintf(b, sizeof b, "Voice: %s answered %d: %s", o.name, code, m.c_str()); logNote(b);
+  }
+  if (!e) { onPause = 0; snprintf(onNote, sizeof onNote, "%s is working.", o.name); return nullptr; }
+  err = String(o.name) + " " + e;
+  snprintf(onNote, sizeof onNote, "%s.%s", err.c_str(), onRefused ? " Check the key and save it again." : code == 429 ? " It tries again in a minute." : "");
+  return err.c_str();
+}
+static const char *pcWho = "";      // who made the text in pcSaid
 static void pcTaskRun(void *) {
-  uint32_t failed = 0;
+  uint32_t failed = 0, probeAt = 0;
   for (;;) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(pcUp ? 30000 : 10000));
     if (aud.state == AUD_AT_PC) {
       uint32_t t0 = millis();
-      pcErr = WiFi.status() == WL_CONNECTED && pcIp ? pcTranscribe(pcSaid) : "The PC can't be reached";
+      pcErr = "Nothing could be reached";
+      if (pcUp && pcIp) { pcWho = "the PC"; pcErr = pcTranscribe(pcSaid); if (pcErr) pcUp = false; }
+      if (pcErr) { onBusy = true; if (onlineReady()) { pcWho = ONLINE[onSvc].name; t0 = millis(); pcErr = onTranscribe(pcSaid, false); } onBusy = false; }
       pcMs = millis() - t0;
-      if (pcErr) pcUp = false;
       aud.state = AUD_DONE;
       continue;
     }
+    if (onWarm) { onWarm = false; onBusy = true; if (onlineReady()) onConnect(); onBusy = false; continue; }   // a recording is on its way: the slow start of the connection happens meanwhile
+    if (onTry) { onTry = false; onBusy = true; if (onSvc) { std::string t; onTranscribe(t, true); } onBusy = false; }
+    if (onCl && millis() - onClAt > 20000) { delete onCl; onCl = nullptr; }
     if (!pcIp || WiFi.status() != WL_CONNECTED) { pcUp = false; continue; }
+    if (probeAt && millis() - probeAt < 3000) continue;
+    probeAt = millis();
     bool ok = pcProbe();
     failed = ok ? 0 : failed + 1;
     if (ok) pcUp = true; else if (failed >= 2 || !pcUp) pcUp = false;   // one missed look can be a busy PC
   }
 }
-// "192.168.1.20" or "192.168.1.20:8090", empty = off. Home network addresses only: recordings never go to the internet.
+static void speechTask() {
+  if (!aud.buf) aud.buf = (uint8_t *)ps_malloc(AUD_MAX_BYTES);
+  if (!pcTask) xTaskCreatePinnedToCore(pcTaskRun, "voicepc", 12288, nullptr, 1, &pcTask, 0);
+}
+// Picks the online service (0 = off). Each service keeps its own key; an empty key = the one saved before.
+static const char *onlineSet(int v, String key) {
+  key.trim();
+  if (v < 0 || v >= ONLINE_COUNT) return "pick a service from the list";
+  if (key.length() && !goodKey(key.c_str())) return "that doesn't look like a key: copy it again, without spaces";
+  Preferences p; p.begin("bridge", false);
+  String slot = "vkey" + String(v);
+  if (v && !key.length()) key = p.getString(slot.c_str(), "");
+  if (v && !key.length()) { p.end(); return "paste your key first"; }
+  onSvc = 0;
+  for (int i = 0; i < 400 && onBusy; i++) { delay(50); feedDogs(); }     // never change a key while it's being used
+  if (onBusy) { p.end(); return "busy, try again in a moment"; }
+  if (v) p.putString(slot.c_str(), key);
+  p.putInt("vonline", v); p.end();
+  onKey = v ? key : String(""); onRefused = false; onPause = 0; snprintf(onNote, sizeof onNote, v ? "Trying the key..." : "");
+  if (v) { speechTask(); onTry = true; onSvc = v; xTaskNotifyGive(pcTask); }
+  logEvent(v ? String("Voice: online speech turned on (") + ONLINE[v].name + ")" : String("Voice: online speech turned off"));
+  return nullptr;
+}
+static void onlineForget(int v) { if (v < 1 || v >= ONLINE_COUNT) return; if (onSvc == v) onlineSet(0, ""); Preferences p; p.begin("bridge", false); p.remove(("vkey" + String(v)).c_str()); p.end(); }
+// "192.168.1.20" or "192.168.1.20:8090", empty = off. Home network addresses only.
 static bool pcSet(String v, bool save) {
   v.trim(); if (v.startsWith("http://")) v = v.substring(7); while (v.endsWith("/")) v.remove(v.length() - 1);
   uint32_t ip = 0; int port = 8090;
@@ -3404,25 +3495,33 @@ static bool pcSet(String v, bool save) {
     IPAddress a; if (!a.fromString(v) || !homeAddress(a) || port < 1 || port > 65535) return false;
     ip = (uint32_t)a;
   }
-  if (ip && !aud.buf) aud.buf = (uint8_t *)ps_malloc(AUD_MAX_BYTES);
-  if (ip && !pcTask) xTaskCreatePinnedToCore(pcTaskRun, "voicepc", 8192, nullptr, 1, &pcTask, 0);
+  if (ip) speechTask();
   bool changed = ip != pcIp || port != pcPort;
   if (changed) { pcIp = 0; pcUp = false; pcPort = port; pcIp = ip; }
   if (save && changed) { Preferences p; p.begin("bridge", false); p.putString("vpc", pcText()); p.end(); logEvent(ip ? "Voice: PC helper set to " + pcText() : String("Voice: PC helper turned off")); }
   if (pcTask) xTaskNotifyGive(pcTask);   // look for it right away
   return true;
 }
-static const char *earHello() { return pcUp && !setupMode ? "BTLA1" : "BTLA0"; }
+static String onlineKeys() {   // which services have a key saved (never the keys themselves)
+  static uint32_t at = 0; static int was = -1; static String s;
+  if (at && millis() - at < 5000 && was == onSvc) return s;
+  at = millis() | 1; was = onSvc; s = "";
+  Preferences p; p.begin("bridge", true);
+  for (int i = 1; i < ONLINE_COUNT; i++) if (p.isKey(("vkey" + String(i)).c_str())) s += (s.length() ? "," : "") + String(i);
+  p.end(); return s;
+}
+static const char *earHello() { return (pcUp || onlineReady()) && !setupMode ? "BTLA1" : "BTLA0"; }
 
 // messages about a recording; true when the message was one of these
 static bool audMessage(const EarMsg &m, int ei) {
   if (m.d[3] != 'W' && m.d[3] != 'Z') return false;
   uint8_t out[230]; int n = 5;
   if (m.d[3] == 'W') {
-    bool ok = pcUp && !(earUpdState >= 1 && earUpdState <= 3);
+    bool ok = (pcUp || onlineReady()) && !(earUpdState >= 1 && earUpdState <= 3);
     portENTER_CRITICAL(&audMux);
     ok = ok && aud.offer(m.mac, (const uint8_t *)m.d, m.len, millis());
     portEXIT_CRITICAL(&audMux);
+    if (ok && !pcUp && pcTask) { onWarm = true; xTaskNotifyGive(pcTask); }
     memcpy(out, ok ? "BTLG" : "BTLN", 4); out[4] = m.d[4];
   } else {
     portENTER_CRITICAL(&audMux);
@@ -3443,20 +3542,24 @@ static bool audToPc(const Ear &e, const String &words, const String &by) {
   return true;
 }
 static void servicePc() {
-  static bool wasUp = false;
+  static bool wasUp = false, wasReady = false;
+  bool ready = pcUp || onlineReady(), tell = ready != wasReady;
+  wasReady = ready;
   if (pcUp != wasUp) {
     wasUp = pcUp;
-    if (pcIp) logEvent(wasUp ? "Voice: the PC helper at " + pcText() + " is answering: it turns the recordings into text" : "Voice: the PC helper doesn't answer: labels use the ear's own words");
+    if (pcIp) logEvent(wasUp ? "Voice: the PC helper at " + pcText() + " is answering: it turns the recordings into text" : "Voice: the PC helper doesn't answer: labels use " + String(onSvc ? ONLINE[onSvc].name : "the ear's own words"));
+  }
+  if (tell) {
     for (Ear &e : ears) if (e.used && esp_now_is_peer_exist(e.mac)) esp_now_send(e.mac, (const uint8_t *)earHello(), 5);   // else they hear it at their next check-in
   }
   if (aud.state != AUD_DONE) return;
   voiceFrom = audFrom;
   if (!pcErr && pcSaid.length()) {
-    voiceBy = audBy + ", by the PC";
-    voiceDeliver(String(pcSaid.c_str()), "The ear itself heard \"" + audEarText + "\". The PC took " + String(pcMs / 1000.0f, 1) + " s.");
+    voiceBy = audBy + ", by " + pcWho;
+    voiceDeliver(String(pcSaid.c_str()), "The ear itself heard \"" + audEarText + "\". That took " + String(pcMs / 1000.0f, 1) + " s.");
   } else {
     voiceBy = audBy;
-    voiceDeliver(audEarText, pcErr ? String(pcErr) + ", so these are the ear's own words." : String("The PC heard no words, so these are the ear's own."));
+    voiceDeliver(audEarText, pcErr ? String(pcErr) + ", so these are the ear's own words." : String("It heard no words, so these are the ear's own."));
   }
   aud.state = AUD_FREE;
 }
@@ -3598,7 +3701,10 @@ void startEarLink() {
   Serial1.begin(115200, SERIAL_8N1, EAR_RX_PIN, -1);   // the wired ear board's text
   Preferences p; p.begin("bridge", true);
   cfgVoicePrint = p.getBool("vprint", true); cfgVoiceFlip = p.getBool("vflip", false); cfgVoiceDigits = p.getBool("vdigits", true); cfgVoiceW = p.getFloat("vw", 1.0f); cfgVoiceH = p.getFloat("vh", 1.0f);
-  String pc = p.getString("vpc", ""); p.end();
+  String pc = p.getString("vpc", "");
+  int on = p.getInt("vonline", 0); if (on < 0 || on >= ONLINE_COUNT) on = 0;
+  String okey = on ? p.getString(("vkey" + String(on)).c_str(), "") : String(""); p.end();
+  if (on && goodKey(okey.c_str())) { onKey = okey; speechTask(); onSvc = on; }
   if (pc.length()) pcSet(pc, false);
   earsLoad();
   if (esp_now_init() != ESP_OK) { logNote("Voice: the over-the-air ear link didn't start"); return; }
@@ -3687,7 +3793,7 @@ void handleVoiceJson() {
              ",\"status\":\"" + jsonEsc(n ? n->status : wireStatus) + "\",\"heard\":" + String(n && n->heardAt ? (int)((millis() - n->heardAt) / 1000) : -1) +
              ",\"name\":\"" + jsonEsc(hostName) + "\",\"earver\":\"" + jsonEsc(n ? n->version : String("")) + "\",\"upd\":" + String(earUpdState) + ",\"updmsg\":\"" + jsonEsc(earUpdMsg) + "\",\"updpct\":" +
              String(earUpdSize ? (int)(100ULL * earUpdOff / earUpdSize) : 0) + ",\"updear\":\"" + (earUpdEar >= 0 ? macText(earUpdMac) : String("")) + "\"" +
-             ",\"pc\":\"" + pcText() + "\",\"pcup\":" + (pcUp ? "true" : "false") + ",\"wire\":\"" + jsonEsc(wireStatus) + "\",\"earmax\":" + String(EAR_MAX) + ",\"ears\":[";
+             ",\"pc\":\"" + pcText() + "\",\"pcup\":" + (pcUp ? "true" : "false") + ",\"online\":" + String(onSvc) + ",\"onkeys\":[" + onlineKeys() + "],\"onnote\":\"" + jsonEsc(String(onNote)) + "\",\"wire\":\"" + jsonEsc(wireStatus) + "\",\"earmax\":" + String(EAR_MAX) + ",\"ears\":[";
   bool first = true;
   for (Ear &e : ears) if (e.used) {
     j += String(first ? "" : ",") + "{\"mac\":\"" + macText(e.mac) + "\",\"name\":\"" + jsonEsc(e.name) + "\",\"ver\":\"" + jsonEsc(e.version) + "\",\"status\":\"" + jsonEsc(e.status) +
@@ -3734,9 +3840,15 @@ const char VOICE_PAGE[] PROGMEM = R"HTML(<div class=card><b>Voice labels</b> <sm
 <div style="margin-top:10px"><small>Labels print at <b id=vsz>...</b>. Change it under <a href="/#lsize">Label size</a> on the bridge's main page (it's shared with the button labels).</small></div>
 <div style="margin-top:8px"><small>To change an ear's speech model, plug the ear into a computer by USB and install from <a href="https://btltech1.github.io/btl-ear/" target=_blank>the ear install page</a> (it has both models). Updating an ear here keeps the model it has.</small></div>
 <div style="margin-top:12px;padding-top:10px;border-top:1px solid #444"><b>Use a PC for better accuracy</b> <small>(optional, being tested)</small><br>
-<small>A Windows PC on your home network turns the recording into text with a bigger speech model (Whisper). When the PC is off, the ear's own words print as usual. Nothing goes to the internet.</small>
+<small>A Windows PC on your home network turns the recording into text with a bigger speech model. When the PC is off, the ear's own words print as usual. This part never uses the internet.</small>
 <ul style="margin:6px 0 6px 18px;padding:0;font-size:13px"><li>Start the <a href="https://github.com/BTLtech1/esp32-label-printer-bridge/tree/main/pc-helper" target=_blank>BTL Voice Helper</a> on the PC: it shows the address to type here.</li><li>Works with the standard speech model's ears, on their newest firmware.</li><li>Turn it off while comparing two ears' own speech models.</li></ul>
 PC address <input id=pc placeholder="for example 192.168.1.20" style="width:190px"> <button id=pcs type=button>Save</button> <small id=pcm></small><br><small id=pct></small></div>
+<div style="margin-top:12px;padding-top:10px;border-top:1px solid #444"><b>Use an online service for better accuracy</b> <small>(optional, being tested)</small><br>
+<small>No PC needed: the bridge sends the recording to a speech service on the internet and prints what comes back. It's off until you add your own key.</small>
+<ul style="margin:6px 0 6px 18px;padding:0;font-size:13px"><li>While it's on, <b>your recordings go to the company you pick</b>.</li><li>If a PC is connected above, the PC is used first.</li><li>If the service can't be reached or its limit is used up, the ear's own words print.</li></ul>
+<select id=osv aria-label="Online speech service" style="width:auto"><option value=0>Off</option><option value=1>Cohere Transcribe 2</option><option value=2>Groq (Whisper large)</option></select>
+<span id=okw style="display:none"><input id=okk type=password autocomplete=off placeholder="paste your key" aria-label="Your key" style="width:220px"></span> <button id=oks type=button>Save</button> <button id=okf type=button style="display:none">Delete its key</button> <small id=okm></small><br>
+<small id=okh></small><small id=okt style="display:block"></small></div>
 <div style="margin-top:12px"><small><a href=/compare>Compare two ears</a> (two speech models side by side)</small></div>
 <div id=vo style="margin-top:12px;font-size:15px"></div></div>
 <script>(function(){var $=function(i){return document.getElementById(i)},last=-1,first=true,blocks={},order=null,pcv=null;
@@ -3744,6 +3856,14 @@ $('vp').onchange=function(){fetch('/voice-set?print='+(this.checked?1:0))};
 $('vd').onchange=function(){fetch('/voice-set?digits='+(this.checked?1:0))};
 $('emp').onclick=function(){fetch('/voice-set?pair=1')};
 $('pcs').onclick=function(){var m=$('pcm');m.textContent='';fetch('/voice-set?pc='+encodeURIComponent($('pc').value.trim())).then(function(r){return r.ok?'saved':r.status==403?'unlock the bridge\'s page first':r.text()}).then(function(t){m.textContent=t;if(t=='saved')pcv=null}).catch(function(){m.textContent="couldn't save: is the bridge reachable?"})};
+var SV=[null,['Cohere','https://dashboard.cohere.com/api-keys','https://docs.cohere.com/docs/rate-limits','1,000 labels a month'],['Groq','https://console.groq.com/keys','https://console.groq.com/docs/rate-limits','2,000 labels a day']],osd=null,okeys=[];
+function oshow(){var v=+$('osv').value,h=okeys.indexOf(v)>=0,o=$('okh');$('okw').style.display=v?'':'none';$('okf').style.display=v&&h?'':'none';$('okk').placeholder=h?'(key saved)':'paste your key';o.textContent='';if(!v)return;
+var a=document.createElement('a');a.href=SV[v][1];a.target='_blank';a.textContent='Get a free '+SV[v][0]+' key';var b=document.createElement('a');b.href=SV[v][2];b.target='_blank';b.textContent='check the current limit';o.append(a,', make an account, copy the key and paste it here. Free for about '+SV[v][3]+' when this was written (',b,').')}
+$('osv').onchange=function(){$('okm').textContent='';$('okk').value='';oshow()};
+function osend(b){$('okm').textContent='saving...';fetch('/voice-online',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(function(r){return r.ok?'saved':r.status==403?'unlock the bridge\'s page first':r.text()}).then(function(t){$('okm').textContent=t;if(t=='saved'){$('okk').value='';osd=null}}).catch(function(){$('okm').textContent="couldn't save: is the bridge reachable?"})}
+$('oks').onclick=function(){osend('svc='+$('osv').value+'&key='+encodeURIComponent($('okk').value.trim()))};
+$('okk').onkeydown=function(e){if(e.key=='Enter')$('oks').click()};
+$('okf').onclick=function(){if(confirm('Delete this key from the bridge? Online speech turns off if it was using it.'))osend('forget='+$('osv').value)};
 $('pc').onkeydown=function(e){if(e.key=='Enter')$('pcs').click()};
 function kind(v){if(!v)return '';var w=v.indexOf('btws-')==0||v.indexOf('ws-')==0,b=v.indexOf('bt')==0;return 'This one is the '+(w?'Waveshare audio board':'plain-wiring')+' kind, '+(b?'BabyTalk':'standard')+' speech model.'}
 var SITE='https://btltech1.github.io/btl-ear/',lat={std:'',ows:'',bt:'',ws:''};   // editions: standard; standard on the Waveshare audio board (ws-); BabyTalk (bt-); BabyTalk on the Waveshare board (btws-)
@@ -3791,6 +3911,8 @@ if(first||j.seq<last){first=false;$('vp').checked=j.print;$('vd').checked=j.digi
 $('vsz').textContent=(+j.w)+' \u00d7 '+(+j.h)+' in'+(j.flip?', turned 180\u00b0':'');
 if(j.pc!==pcv&&document.activeElement!=$('pc')){pcv=j.pc;$('pc').value=j.pc||''}
 $('pct').textContent=!j.pc?'Off.':j.pcup?'Connected: the PC turns recordings into text.':'No answer from '+j.pc+'. Is the BTL Voice Helper running there, and did Windows Firewall allow it on private networks?';
+var ok=(j.onkeys||[]).join();if(j.online!==osd||ok!==okeys.join()){okeys=j.onkeys||[];if(j.online!==osd){osd=j.online;$('osv').value=osd}oshow()}
+$('okt').textContent=j.online?j.onnote||'On.':'Off.';
 var macs=ears.map(function(e){return e.mac}).join(',');
 if(macs!==order){order=macs;var nb={};$('el').textContent='';ears.forEach(function(e){nb[e.mac]=blocks[e.mac]||mk(e.mac);$('el').append(nb[e.mac].d)});blocks=nb}
 ears.forEach(function(e){upd(blocks[e.mac],e,j)});
@@ -3934,6 +4056,12 @@ void setup() {
   web.on("/label-icon.png", [] { web.sendHeader("Cache-Control", "max-age=604800"); web.send_P(200, "image/png", (const char *)LABEL_ICON, sizeof LABEL_ICON); });
   web.on("/compare", []() { String h = FPSTR(PAGE_HEAD); h.replace("<title>BTL Print Bridge</title>", "<title>Compare ears (" + hostName + ")</title>"); h += "<p><a href=/voice>&larr; Voice labels</a></p>"; h += FPSTR(COMPARE_PAGE); web.send(200, "text/html", h); });
   web.on("/voice-set", [] { if (!pwBlocked()) handleVoiceSet(); });
+  web.on("/voice-online", HTTP_POST, [] {   // POST, so a key never ends up in an address
+    if (pwBlocked()) return;
+    if (web.hasArg("forget")) { onlineForget(web.arg("forget").toInt()); web.send(200, "text/plain", "ok"); return; }
+    const char *e = onlineSet(web.arg("svc").toInt(), web.arg("key"));
+    web.send(e ? 400 : 200, "text/plain", e ? e : "ok");
+  });
   web.on("/ear-update", HTTP_POST, [] { if (!pwBlocked()) handleEarUpdDone(); }, [] { if (pwAuthed()) handleEarUpdUpload(); });
   web.on("/share-done", handleShareDone);
   web.on("/flier", HTTP_POST, [] { if (web.arg("do") == "print" || !pwBlocked()) handleFlier(); });   // printing a flier never needs the password

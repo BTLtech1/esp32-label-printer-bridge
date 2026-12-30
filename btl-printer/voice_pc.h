@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 #include <string>
 #include "btl_adpcm.h"
 
@@ -116,5 +117,37 @@ static inline bool voicePcText(const std::string &r, std::string &o) {
   while (!o.empty() && strchr(" .!?,;:-", o.back())) o.pop_back();
   size_t a = 0; while (a < o.size() && strchr(" .!?,;:-", o[a])) a++;
   o.erase(0, a);
+  return true;
+}
+
+// Splits an HTTP answer. true once all of it is here (ended = the other side closed the connection).
+static inline bool httpAnswer(const std::string &r, bool ended, int &code, std::string &body) {
+  code = 0; body.clear();
+  size_t b = r.find("\r\n\r\n");
+  if (r.compare(0, 5, "HTTP/") || b == std::string::npos) return false;
+  size_t sp = r.find(' '); if (sp < b) code = atoi(r.c_str() + sp + 1);
+  std::string h = r.substr(0, b); b += 4;
+  for (char &c : h) if (c >= 'A' && c <= 'Z') c += 32;
+  size_t c = h.find("\r\ntransfer-encoding:");
+  if (c != std::string::npos && h.substr(c + 20, 20).find("chunked") != std::string::npos) {
+    for (size_t i = b;;) {
+      size_t e = r.find("\r\n", i); if (e == std::string::npos) return ended;
+      unsigned long n = strtoul(r.c_str() + i, nullptr, 16);
+      if (!n) return true;
+      if (n > 65536) return ended;
+      i = e + 2; body.append(r, i, n);
+      if (r.size() < i + n + 2) return ended;
+      i += n + 2;
+    }
+  }
+  body = r.substr(b);
+  c = h.find("\r\ncontent-length:");
+  if (c != std::string::npos) return body.size() >= strtoul(h.c_str() + c + 17, nullptr, 10) || ended;
+  return ended;
+}
+// A key for an online speech service: one word of plain characters, so it can't break the request it's put in.
+static inline bool goodKey(const char *k) {
+  size_t n = strlen(k); if (n < 10 || n > 200) return false;
+  for (size_t i = 0; i < n; i++) if (k[i] <= ' ' || k[i] > '~') return false;
   return true;
 }
